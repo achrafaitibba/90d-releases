@@ -23,5 +23,5 @@ export const isFirebaseConfigured = Boolean(
   firebaseConfig.apiKey && firebaseConfig.projectId && firebaseConfig.appId,
 );
 
-// Snapshot schema version understood by this client (Android: SCHEMA_VERSION 9).
-export const SNAPSHOT_SCHEMA = 9;
+// Snapshot schema version understood by this client (Android: SCHEMA_VERSION 10).
+export const SNAPSHOT_SCHEMA = 11;

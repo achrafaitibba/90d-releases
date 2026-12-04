@@ -31,6 +31,11 @@ export function emptyDb() {
     libraryTasks: [],
     selections: new Map(),
     overrides: new Map(),
+    // Projects & notes (independent from the hobby tracker)
+    projects: [],
+    tickets: [],
+    notes: [],
+    noteRows: [],
     challengeStart: null,
     challengeStartUpdatedAt: 0,
     updatedAt: 0,
@@ -38,6 +43,10 @@ export function emptyDb() {
     hobbiesById: new Map(),
     subtasksByHobby: new Map(),
     logsByDay: new Map(),
+    projectsById: new Map(),
+    ticketsByProject: new Map(),
+    notesById: new Map(),
+    noteRowsByNote: new Map(),
   };
 }
 
@@ -53,6 +62,18 @@ export function reindex(db) {
     const key = `${l.hobbyId}|${l.date}`;
     if (!db.logsByDay.has(key)) db.logsByDay.set(key, []);
     db.logsByDay.get(key).push(l);
+  }
+  db.projectsById = new Map(db.projects.map((p) => [p.id, p]));
+  db.ticketsByProject = new Map();
+  for (const t of [...db.tickets].sort((a, b) => (a.order - b.order) || (a.id - b.id))) {
+    if (!db.ticketsByProject.has(t.projectId)) db.ticketsByProject.set(t.projectId, []);
+    db.ticketsByProject.get(t.projectId).push(t);
+  }
+  db.notesById = new Map(db.notes.map((n) => [n.id, n]));
+  db.noteRowsByNote = new Map();
+  for (const r of [...db.noteRows].sort((a, b) => (a.order - b.order) || (a.id - b.id))) {
+    if (!db.noteRowsByNote.has(r.noteId)) db.noteRowsByNote.set(r.noteId, []);
+    db.noteRowsByNote.get(r.noteId).push(r);
   }
   return db;
 }
@@ -183,6 +204,53 @@ export function parseSnapshot(data) {
       preReminderMinutes: num(o.preReminderMinutes, 10),
     });
   }
+
+  // --- Projects & notes ---
+  db.projects = (data?.projects || []).map((p) => ({
+    id: num(p.id),
+    name: p.name || '',
+    description: p.description || '',
+    color: /^#[0-9a-f]{3,8}$/i.test(p.color || '') ? p.color : '#16A34A',
+    statuses: (Array.isArray(p.statuses) ? p.statuses : []).map((st) => ({
+      id: num(st.id),
+      name: st.name || 'Status',
+    })),
+    defaultStatusId: num(p.defaultStatusId, -1) >= 0 ? num(p.defaultStatusId) : null,
+    noteId: num(p.noteId, -1) >= 0 ? num(p.noteId) : null,
+    archived: Boolean(p.archived),
+    createdAt: num(p.createdAt, 0),
+    updatedAt: num(p.updatedAt, 0),
+  })).filter((p) => p.id > 0);
+  db.tickets = (data?.tickets || []).map((t) => ({
+    id: num(t.id),
+    projectId: num(t.projectId),
+    title: t.title || '',
+    description: t.description || '',
+    statusId: num(t.statusId),
+    order: num(t.order, 0),
+    done: Boolean(t.done),
+    noteRowId: num(t.noteRowId, -1) >= 0 ? num(t.noteRowId) : null,
+    createdAt: num(t.createdAt, 0),
+    updatedAt: num(t.updatedAt, 0),
+  })).filter((t) => t.id > 0);
+  db.notes = (data?.notes || []).map((n) => ({
+    id: num(n.id),
+    title: n.title || '',
+    projectId: num(n.projectId, -1) >= 0 ? num(n.projectId) : null,
+    createdAt: num(n.createdAt, 0),
+    updatedAt: num(n.updatedAt, 0),
+  })).filter((n) => n.id > 0);
+  db.noteRows = (data?.noteRows || []).map((r) => ({
+    id: num(r.id),
+    noteId: num(r.noteId),
+    text: r.text || '',
+    details: r.details || '',
+    done: Boolean(r.done),
+    order: num(r.order, 0),
+    ticketId: num(r.ticketId, -1) >= 0 ? num(r.ticketId) : null,
+    createdAt: num(r.createdAt, 0),
+    updatedAt: num(r.updatedAt, 0),
+  })).filter((r) => r.id > 0);
   return reindex(db);
 }
 
@@ -282,7 +350,62 @@ export function overrideToWire(o) {
   };
 }
 
-export function serializeSnapshot(db) {
+export function projectToWire(p) {
+  return {
+    id: p.id,
+    name: p.name,
+    description: p.description || '',
+    color: p.color,
+    statuses: p.statuses.map((st) => ({ id: st.id, name: st.name })),
+    defaultStatusId: p.defaultStatusId == null ? -1 : p.defaultStatusId,
+    noteId: p.noteId == null ? -1 : p.noteId,
+    archived: Boolean(p.archived),
+    createdAt: p.createdAt || 0,
+    updatedAt: p.updatedAt || 0,
+  };
+}
+
+export function ticketToWire(t) {
+  return {
+    id: t.id,
+    projectId: t.projectId,
+    title: t.title,
+    description: t.description || '',
+    statusId: t.statusId,
+    order: t.order || 0,
+    done: Boolean(t.done),
+    noteRowId: t.noteRowId == null ? -1 : t.noteRowId,
+    createdAt: t.createdAt || 0,
+    updatedAt: t.updatedAt || 0,
+  };
+}
+
+export function noteToWire(n) {
+  return {
+    id: n.id,
+    title: n.title,
+    projectId: n.projectId == null ? -1 : n.projectId,
+    createdAt: n.createdAt || 0,
+    updatedAt: n.updatedAt || 0,
+  };
+}
+
+export function noteRowToWire(r) {
+  return {
+    id: r.id,
+    noteId: r.noteId,
+    text: r.text,
+    details: r.details || '',
+    done: Boolean(r.done),
+    order: r.order || 0,
+    ticketId: r.ticketId == null ? -1 : r.ticketId,
+    createdAt: r.createdAt || 0,
+    updatedAt: r.updatedAt || 0,
+  };
+}
+
+/** Hobbies-domain wire snapshot (sync/main). */
+export function serializeHobbySnapshot(db) {
   const selections = [];
   for (const [key, set] of db.selections) {
     const [hobbyId, date] = key.split('|');
@@ -306,6 +429,47 @@ export function serializeSnapshot(db) {
   };
 }
 
+/** Management-domain wire snapshot (sync/management). */
+export function serializeManagementSnapshot(db) {
+  return {
+    schemaVersion: SNAPSHOT_SCHEMA,
+    updatedAt: Date.now(),
+    projects: db.projects.map(projectToWire),
+    tickets: db.tickets.map(ticketToWire),
+    notes: db.notes.map(noteToWire),
+    noteRows: db.noteRows.map(noteRowToWire),
+  };
+}
+
+/** Full snapshot (demo data, full export) - not written to a sync document. */
+export function serializeSnapshot(db) {
+  const selections = [];
+  for (const [key, set] of db.selections) {
+    const [hobbyId, date] = key.split('|');
+    for (const subtaskId of set) selections.push({ hobbyId: Number(hobbyId), date, subtaskId });
+  }
+  return {
+    schemaVersion: SNAPSHOT_SCHEMA,
+    updatedAt: Date.now(),
+    isMain: false,
+    challengeStart: db.challengeStart || '',
+    challengeStartUpdatedAt: db.challengeStartUpdatedAt || 0,
+    hobbies: db.hobbies.map(hobbyToWire),
+    subtasks: db.subtasks.map((s) => ({ id: s.id, hobbyId: s.hobbyId, name: s.name, position: s.position })),
+    logs: db.logs.map(logToWire),
+    reviews: [...db.reviews.values()].map(reviewToWire),
+    todos: db.todos.map(todoToWire),
+    comments: [...db.comments.values()].map(commentToWire),
+    libraryTasks: db.libraryTasks.map(libraryTaskToWire),
+    commonTaskSelections: selections,
+    dayOverrides: [...db.overrides.values()].map(overrideToWire),
+    projects: db.projects.map(projectToWire),
+    tickets: db.tickets.map(ticketToWire),
+    notes: db.notes.map(noteToWire),
+    noteRows: db.noteRows.map(noteRowToWire),
+  };
+}
+
 // -------------------------------------------------------------- three-way merge
 
 export const EMPTY_WIRE = Object.freeze({
@@ -323,6 +487,10 @@ export const EMPTY_WIRE = Object.freeze({
   libraryTasks: [],
   commonTaskSelections: [],
   dayOverrides: [],
+  projects: [],
+  tickets: [],
+  notes: [],
+  noteRows: [],
 });
 
 /** Canonical JSON (sorted keys) so deep equality is independent of field order. */
@@ -335,6 +503,15 @@ export function canon(value) {
 
 const same = (a, b) => canon(a) === canon(b);
 
+export const DOMAINS = {
+  HOBBY: 'hobbies',
+  MANAGEMENT: 'management',
+};
+
+export function domainOfCollection(name) {
+  return ['projects', 'tickets', 'notes', 'noteRows'].includes(name) ? DOMAINS.MANAGEMENT : DOMAINS.HOBBY;
+}
+
 // Entity identity + optional edit timestamp used to resolve both-changed cases.
 const COLLECTIONS = [
   { name: 'hobbies', key: (r) => String(r.id) },
@@ -346,6 +523,10 @@ const COLLECTIONS = [
   { name: 'libraryTasks', key: (r) => String(r.id) },
   { name: 'commonTaskSelections', key: (r) => `${r.hobbyId}|${r.date}|${r.subtaskId}` },
   { name: 'dayOverrides', key: (r) => `${r.hobbyId}|${r.date}` },
+  { name: 'projects', key: (r) => String(r.id), ts: (r) => Number(r.updatedAt) || 0 },
+  { name: 'tickets', key: (r) => String(r.id), ts: (r) => Number(r.updatedAt) || 0 },
+  { name: 'notes', key: (r) => String(r.id), ts: (r) => Number(r.updatedAt) || 0 },
+  { name: 'noteRows', key: (r) => String(r.id), ts: (r) => Number(r.updatedAt) || 0 },
 ];
 
 function mapFor(collection, list) {
@@ -396,7 +577,7 @@ function mergeRecords(base, local, remote, preferLocal, timestampOf) {
  * Merge three wire snapshots. `base` is the last snapshot both sides agreed on;
  * absent values mean deleted. See docs/SYNC_V2.md for the full rules.
  */
-export function mergeThreeWay(baseWire, localWire, remoteWire, preferLocal) {
+export function mergeThreeWay(baseWire, localWire, remoteWire, preferLocal, domain = 'all') {
   const base = baseWire || EMPTY_WIRE;
   const local = localWire || EMPTY_WIRE;
   const remote = remoteWire || EMPTY_WIRE;
@@ -408,7 +589,9 @@ export function mergeThreeWay(baseWire, localWire, remoteWire, preferLocal) {
     challengeStartUpdatedAt: 0,
   };
 
-  // challengeStart: newest challengeStartUpdatedAt wins; tie → preferLocal.
+  const wantsHobbies = domain === 'all' || domain === DOMAINS.HOBBY;
+
+  // challengeStart (hobbies domain only): newest updatedAt wins; tie → preferLocal.
   const startParts = [
     { value: base.challengeStart || '', at: Number(base.challengeStartUpdatedAt) || 0 },
     { value: local.challengeStart || '', at: Number(local.challengeStartUpdatedAt) || 0 },
@@ -424,10 +607,13 @@ export function mergeThreeWay(baseWire, localWire, remoteWire, preferLocal) {
     : startParts[1].at < startParts[2].at
       ? startParts[2]
       : (preferLocal ? startParts[1] : startParts[2]);
-  out.challengeStart = startPick.value;
-  out.challengeStartUpdatedAt = startPick.at;
+  if (wantsHobbies) {
+    out.challengeStart = startPick.value;
+    out.challengeStartUpdatedAt = startPick.at;
+  }
 
   for (const collection of COLLECTIONS) {
+    if (domain !== 'all' && domainOfCollection(collection.name) !== domain) continue;
     const merged = mergeRecords(
       mapFor(collection, base[collection.name]),
       mapFor(collection, local[collection.name]),
@@ -437,6 +623,8 @@ export function mergeThreeWay(baseWire, localWire, remoteWire, preferLocal) {
     );
     if (collection.name === 'hobbies') {
       merged.sort((a, b) => (Number(a.sortOrder) || 0) - (Number(b.sortOrder) || 0) || (Number(a.id) || 0) - (Number(b.id) || 0));
+    } else if (collection.name === 'noteRows' && merged.some((row) => row.noteId != null)) {
+      merged.sort((a, b) => (a.noteId - b.noteId) || ((Number(a.order) || 0) - (Number(b.order) || 0)));
     } else {
       merged.sort((a, b) => {
         const ka = collection.key(a);

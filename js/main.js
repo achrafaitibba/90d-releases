@@ -6,11 +6,11 @@ import { applyTheme } from './theme.js';
 import { initShell, renderApp } from './shell.js';
 import { startRouter, route, currentRoute } from './router.js';
 import { store, flushPublish, resetLocalState } from './store.js';
-import { parseSnapshot } from './snapshot.js';
+import { DOMAINS, parseSnapshot } from './snapshot.js';
 import buildDemoSnapshot from './demo.js';
 import {
-  initFirebase, watch, mergeWrite, readMain, completeRedirectSignIn, signOutUser,
-  friendlyAuthError,
+  initFirebase, watch, mergeWriteHobbies, mergeWriteManagement, readHobbies, readManagement,
+  completeRedirectSignIn, signOutUser, friendlyAuthError,
 } from './firebase.js';
 import { loadingScreen, signInScreen, errorScreen } from './screens/signin.js';
 import { todayScreen } from './screens/today.js';
@@ -21,6 +21,10 @@ import { dayScreen } from './screens/day.js';
 import { settingsScreen } from './screens/settings.js';
 import { tomorrowScreen } from './screens/tomorrow.js';
 import { hobbyFormScreen } from './screens/hobby-form.js';
+import { projectsScreen } from './screens/projects.js';
+import { projectBoardScreen } from './screens/project-board.js';
+import { notesScreen } from './screens/notes.js';
+import { noteEditorScreen } from './screens/note-editor.js';
 
 const root = document.getElementById('app');
 let fatalError = null;
@@ -41,6 +45,10 @@ function registerRoutes() {
   route('/tomorrow', () => tomorrowScreen());
   route('/new-hobby', () => hobbyFormScreen(null));
   route('/hobby/:id/edit', (params) => hobbyFormScreen(params.id));
+  route('/projects', () => projectsScreen());
+  route('/projects/:id', (params) => projectBoardScreen(params.id));
+  route('/notes', () => notesScreen());
+  route('/notes/:id', (params) => noteEditorScreen(params.id));
   route('/settings', () => settingsScreen());
   route('/', () => todayScreen());
 }
@@ -106,23 +114,73 @@ function startLive() {
       render();
     }
   };
-  store.onPublish = async (base, local) => {
+  store.onPublishHobbies = async (base, local) => {
     const uid = store.user?.uid;
     if (!uid) throw new Error('Not signed in');
-    return mergeWrite(uid, base, local);
+    return mergeWriteHobbies(uid, base, local);
   };
-  store.refreshRemote = async () => {
+  store.onPublishManagement = async (base, local) => {
     const uid = store.user?.uid;
-    if (!uid) return;
-    const data = await readMain(uid);
-    if (data) applyRemote(data);
+    if (!uid) throw new Error('Not signed in');
+    return mergeWriteManagement(uid, base, local);
+  };
+  store.refreshHobbies = async () => {
+    const uid = store.user?.uid;
+    if (!uid) return false;
+    const data = await readHobbies(uid);
+    if (!data) return false;
+    store.setRemote(DOMAINS.HOBBY, data);
+    return true;
+  };
+  store.refreshManagement = async () => {
+    const uid = store.user?.uid;
+    if (!uid) return false;
+    const data = await readManagement(uid);
+    if (!data) return false;
+    store.setRemote(DOMAINS.MANAGEMENT, data);
+    return true;
+  };
+  store.pullHobbies = async () => {
+    const uid = store.user?.uid;
+    if (!uid) return false;
+    const data = await readHobbies(uid);
+    if (!data) return false;
+    return store.pullOnly(DOMAINS.HOBBY, data);
+  };
+  store.pullManagement = async () => {
+    const uid = store.user?.uid;
+    if (!uid) return false;
+    const data = await readManagement(uid);
+    if (!data) return false;
+    return store.pullOnly(DOMAINS.MANAGEMENT, data);
+  };
+
+  // Migration from the old combined snapshot (schema 10): the first time we see
+  // a management doc missing while `main` still contains project arrays, seed the
+  // management domain from them and rewrite `main` hobby-only.
+  let hobbyFirst;
+  let managementFirst;
+  let migrated = false;
+  const hasLegacyProjects = (data) => Boolean(data) && ['projects', 'tickets', 'notes', 'noteRows']
+    .some((key) => Array.isArray(data[key]) && data[key].length > 0);
+  const maybeMigrate = () => {
+    if (migrated || hobbyFirst === undefined || managementFirst !== null) return;
+    if (!hasLegacyProjects(hobbyFirst)) return;
+    migrated = true;
+    store.seedManagement(hobbyFirst);
+    store.markDirty(DOMAINS.HOBBY); // next hobbies write drops the project arrays from main
   };
 
   watch({
     onUser(user) {
       if (user) {
         const changedAccount = store.user?.uid !== user.uid;
-        if (changedAccount) resetLocalState();
+        if (changedAccount) {
+          resetLocalState();
+          hobbyFirst = undefined;
+          managementFirst = undefined;
+          migrated = false;
+        }
         store.setUser({
           uid: user.uid,
           displayName: user.displayName,
@@ -139,14 +197,22 @@ function startLive() {
         store.emit();
       }
     },
-    onSnapshotData(data) {
+    onHobbySnapshot(data) {
       if (!store.user) return;
-      applyRemote(data);
+      hobbyFirst = data;
+      store.setRemote(DOMAINS.HOBBY, data);
+      maybeMigrate();
+    },
+    onManagementSnapshot(data) {
+      if (!store.user) return;
+      managementFirst = data;
+      store.setRemote(DOMAINS.MANAGEMENT, data);
+      maybeMigrate();
     },
     onError(message) {
-      store.remoteState = 'error';
       store.remoteError = message;
-      fatalError = null;
+      store.domains[DOMAINS.HOBBY].remoteState = 'error';
+      store.domains[DOMAINS.MANAGEMENT].remoteState = 'error';
       store.emit();
     },
   });

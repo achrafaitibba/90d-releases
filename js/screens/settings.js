@@ -1,15 +1,18 @@
-// Settings: account, cloud sync, appearance, challenge, data management, about.
-// Mirrors the Android Settings screen minus device-only rows (alarms, sound,
-// volume, updates, main-device flag which no longer exists).
+// Settings: account, two independent sync channels (hobbies / management),
+// appearance, challenge, per-domain export-import-clear, and a guarded
+// "clear everything" dialog that offers exports first.
 
 import { h, dialog, toast } from '../dom.js';
-import { icon } from '../icons.js';
 import { dateTimeLabel, relativeTime, challengeDayNumber, todayKey } from '../dates.js';
 import { globalDayStreak } from '../logic.js';
-import { serializeSnapshot } from '../snapshot.js';
-import { header, syncPillSlot } from '../components.js';
 import {
-  clearAllData, importSnapshotData, resetTracking, setChallengeStart, store,
+  DOMAINS, serializeHobbySnapshot, serializeManagementSnapshot,
+} from '../snapshot.js';
+import { header, syncPillSlot } from '../components.js';
+import { domainPill } from '../shell.js';
+import {
+  clearHobbiesData, clearManagementData, importHobbiesData, importManagementData,
+  resetTracking, setChallengeStart, store,
 } from '../store.js';
 import { setThemeMode, themeMode } from '../theme.js';
 
@@ -22,9 +25,7 @@ function settingRow({ title, sub, control, emoji }) {
   );
 }
 
-function group(rows) {
-  return h('div', { class: 'settings-group' }, rows);
-}
+const group = (rows) => h('div', { class: 'settings-group' }, rows);
 
 function confirm({ title, body, label, danger = true, onConfirm }) {
   dialog({
@@ -45,6 +46,62 @@ function download(name, text) {
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+
+function exportHobbies() {
+  download(`90d-hobbies-${todayKey()}.json`, JSON.stringify(serializeHobbySnapshot(store.db), null, 2));
+  toast('Hobbies backup downloaded');
+}
+
+function exportManagement() {
+  download(`90d-management-${todayKey()}.json`, JSON.stringify(serializeManagementSnapshot(store.db), null, 2));
+  toast('Management backup downloaded');
+}
+
+/** Import one domain from a JSON file; only that domain is replaced. */
+function importDomain(domain, label) {
+  const input = h('input', { type: 'file', accept: 'application/json,.json', style: { display: 'none' } });
+  input.addEventListener('change', async () => {
+    const file = input.files?.[0];
+    input.remove();
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const data = JSON.parse(text);
+      const expected = domain === DOMAINS.HOBBY ? 'hobbies' : 'projects';
+      if (!data || !Array.isArray(data[expected])) throw new Error(`Not a 90d ${label} backup file`);
+      confirm({
+        title: `Import ${label} data?`,
+        body: 'Your current cloud data of this domain is replaced by the backup contents. The other domain is untouched. This cannot be undone.',
+        label: 'Import',
+        onConfirm: () => {
+          if (domain === DOMAINS.HOBBY) importHobbiesData(data);
+          else importManagementData(data);
+          toast(`${label} data imported`);
+        },
+      });
+    } catch (err) {
+      toast(err.message || 'Could not read the file', 'error');
+    }
+  });
+  document.body.appendChild(input);
+  input.click();
+}
+
+function clearDomain(domain) {
+  const isHobby = domain === DOMAINS.HOBBY;
+  confirm({
+    title: isHobby ? 'Clear hobbies data?' : 'Clear management data?',
+    body: isHobby
+      ? 'Deletes all hobbies, logs, ratings, tasks and comments. Projects and notes are NOT touched.'
+      : 'Deletes all projects, tickets, notes and checklist rows. Hobby data is NOT touched.',
+    label: 'Clear',
+    onConfirm: () => {
+      if (isHobby) clearHobbiesData();
+      else clearManagementData();
+      toast(isHobby ? 'Hobbies data cleared' : 'Management data cleared');
+    },
+  });
 }
 
 // ------------------------------------------------------------------- account
@@ -99,49 +156,67 @@ function accountGroup() {
 
 // ---------------------------------------------------------------------- sync
 
-function syncSubtitle() {
+function syncSubtitle(domain) {
   if (store.mode === 'demo') return 'Demo mode — nothing is saved.';
   if (!store.online) return 'Offline — edits stay here and sync when you reconnect.';
-  if (store.publishError) return `Last write failed: ${store.publishError}`;
-  if (store.publishing) return 'Writing your changes…';
-  if (store.dirty) return 'Saving your changes…';
-  if (store.lastRemoteAt) return `Last sync ${relativeTime(store.lastRemoteAt)} · ${dateTimeLabel(store.lastRemoteAt)}`;
-  return 'Waiting for the first sync from your phone.';
+  const state = store.domains[domain];
+  if (state.publishError) return `Last write failed: ${state.publishError}`;
+  if (state.publishing) return 'Writing your changes…';
+  if (state.dirty) return 'Saving your changes…';
+  if (state.lastRemoteAt) return `Last sync ${relativeTime(state.lastRemoteAt)} · ${dateTimeLabel(state.lastRemoteAt)}`;
+  return 'Waiting for the first sync.';
 }
 
-function syncGroup() {
+function syncNow(domain, label) {
+  if (store.mode !== 'live') {
+    toast('Sign in to sync.');
+    return;
+  }
+  store.publishNow(domain);
+  toast(`${label} sync requested`);
+}
+
+function pullOnly(domain, label) {
+  const fn = domain === DOMAINS.HOBBY ? store.pullHobbies : store.pullManagement;
+  if (store.mode !== 'live' || !fn) {
+    toast('Sign in to restore from the cloud.');
+    return;
+  }
+  confirm({
+    title: `Restore ${label} from the cloud?`,
+    body: `This replaces the local ${label} data with the last synced cloud copy. The other domain is untouched. Nothing is uploaded.`,
+    label: 'Restore',
+    onConfirm: async () => {
+      try {
+        const done = await fn();
+        toast(done ? `${label} restored from the cloud` : 'Nothing synced yet for this domain');
+      } catch (err) {
+        toast(err?.message || 'Restore failed', 'error');
+      }
+    },
+  });
+}
+
+function syncGroup(domain, { title, emoji, description }) {
+  const label = domain === DOMAINS.HOBBY ? 'hobbies' : 'management';
   return group([
     settingRow({
-      emoji: '☁️',
-      title: 'Cloud sync',
-      sub: syncSubtitle(),
-      control: h('div', { class: 'row', style: { gap: '8px' } }, syncPillSlot(),
-        h('button', {
-          class: 'btn btn-ghost btn-sm',
-          text: 'Refresh',
-          onclick: async () => {
-            if (store.mode !== 'live' || !store.refreshRemote) {
-              toast('Sign in to refresh from the cloud.');
-              return;
-            }
-            try {
-              await store.refreshRemote();
-              toast('Refreshed from the cloud');
-            } catch (err) {
-              toast(err?.message || 'Refresh failed', 'error');
-            }
-          },
-        })),
+      emoji,
+      title,
+      sub: syncSubtitle(domain),
+      control: h('div', { class: 'row', style: { gap: '8px' } }, domainPill(domain),
+        h('button', { class: 'btn btn-ghost btn-sm', text: 'Sync now', onclick: () => syncNow(domain, title) })),
+    }),
+    settingRow({
+      emoji: '📥',
+      title: `Restore ${label} from cloud`,
+      sub: 'Pull only: replace this device’s data with the last synced copy.',
+      control: h('button', { class: 'btn btn-outline btn-sm', text: 'Pull only', onclick: () => pullOnly(domain, label) }),
     }),
     settingRow({
       emoji: '⚡',
-      title: 'Instant, two-way',
-      sub: 'Edits are written to the cloud immediately. The phone pulls them when you open the app, on resume, and every 15 minutes.',
-    }),
-    settingRow({
-      emoji: '📲',
-      title: 'Requires Android app 2.0.52 or newer',
-      sub: 'The new sync format needs the V2 app update. Until the phone installs it, web edits can be overwritten by the old single-device sync.',
+      title: description.title,
+      sub: description.sub,
     }),
   ]);
 }
@@ -211,56 +286,46 @@ function challengeGroup() {
 
 // ------------------------------------------------------------------------ data
 
-function exportData() {
-  const snapshot = serializeSnapshot(store.db);
-  download(`90d-backup-${todayKey()}.json`, JSON.stringify(snapshot, null, 2));
-  toast('Backup downloaded');
-}
-
-function importData() {
-  const input = h('input', { type: 'file', accept: 'application/json,.json', style: { display: 'none' } });
-  input.addEventListener('change', async () => {
-    const file = input.files?.[0];
-    input.remove();
-    if (!file) return;
-    try {
-      const text = await file.text();
-      const data = JSON.parse(text);
-      if (!data || !Array.isArray(data.hobbies)) throw new Error('Not a 90d backup file');
-      confirm({
-        title: 'Import this backup?',
-        body: 'Your current cloud data is replaced by the backup contents. This cannot be undone.',
-        label: 'Import',
-        onConfirm: () => {
-          importSnapshotData(data);
-          toast('Backup imported');
-        },
-      });
-    } catch (err) {
-      toast(err.message || 'Could not read the file', 'error');
-    }
-  });
-  document.body.appendChild(input);
-  input.click();
-}
-
-function dataGroup() {
-  const db = store.db;
-  const snapshot = serializeSnapshot(db);
-  const bytes = new Blob([JSON.stringify(snapshot)]).size;
-  return group([
+function dataActions(domain, label) {
+  return [
     settingRow({
       emoji: '📤',
-      title: 'Export data',
-      sub: `${db.hobbies.length} hobbies · ${db.logs.length} logs · ${db.reviews.size} day reviews · ~${Math.max(1, Math.round(bytes / 1024))} KB`,
-      control: h('button', { class: 'btn btn-ghost btn-sm', text: 'Download JSON', onclick: exportData }),
+      title: `Export ${label}`,
+      sub: `Download the ${label} data as JSON (independent from the other domain).`,
+      control: h('button', {
+        class: 'btn btn-ghost btn-sm',
+        text: 'Download JSON',
+        onclick: domain === DOMAINS.HOBBY ? exportHobbies : exportManagement,
+      }),
     }),
     settingRow({
       emoji: '📥',
-      title: 'Import data',
-      sub: 'Restore a previous JSON backup (replaces the current data).',
-      control: h('button', { class: 'btn btn-outline btn-sm', text: 'Choose file', onclick: importData }),
+      title: `Import ${label}`,
+      sub: `Restore a ${label} JSON backup (replaces only this domain).`,
+      control: h('button', {
+        class: 'btn btn-outline btn-sm',
+        text: 'Choose file',
+        onclick: () => importDomain(domain, label),
+      }),
     }),
+    settingRow({
+      emoji: '🗑️',
+      title: `Clear ${label}`,
+      sub: domain === DOMAINS.HOBBY
+        ? 'Delete all hobbies and their data. Projects and notes stay.'
+        : 'Delete all projects, tickets, notes and rows. Hobbies stay.',
+      control: h('button', {
+        class: 'btn btn-outline btn-sm',
+        text: 'Clear',
+        onclick: () => clearDomain(domain),
+      }),
+    }),
+  ];
+}
+
+function hobbiesDataGroup() {
+  return group([
+    ...dataActions(DOMAINS.HOBBY, 'hobbies'),
     settingRow({
       emoji: '♻️',
       title: 'Reset tracking',
@@ -277,27 +342,49 @@ function dataGroup() {
       }),
     }),
     settingRow({
-      emoji: '🗑️',
-      title: 'Clear everything',
-      sub: 'Delete all hobbies and their data. This cannot be undone.',
-      control: h('button', {
-        class: 'btn btn-danger btn-sm',
-        text: 'Clear',
-        onclick: () => confirm({
-          title: 'Delete everything?',
-          body: 'This permanently deletes all hobbies and their history from the cloud and every device.',
-          label: 'Delete all',
-          onConfirm: () => { clearAllData(); toast('All data deleted'); },
-        }),
-      }),
-    }),
-    settingRow({
       emoji: '🗄️',
       title: 'Schema version',
-      sub: 'Versioned sync snapshots keep every schema change backward compatible.',
-      control: h('span', { class: 'badge badge-neutral', text: 'v9' }),
+      sub: 'Two independent versioned sync documents (hobbies + management).',
+      control: h('span', { class: 'badge badge-neutral', text: 'v11' }),
     }),
   ]);
+}
+
+function managementDataGroup() {
+  return group(dataActions(DOMAINS.MANAGEMENT, 'management'));
+}
+
+/** Destructive everything dialog: offers exports before deleting both domains. */
+function openClearEverythingDialog() {
+  dialog({
+    title: 'Delete everything?',
+    body: h('div', null,
+      h('p', { style: { margin: '0 0 10px' }, text: 'This permanently deletes ALL hobbies data and ALL projects/notes data from the cloud and every device. This cannot be undone.' }),
+      h('p', { class: 'small muted', style: { margin: '0 0 8px' }, text: 'You can download a backup of each domain first:' }),
+      h('div', { class: 'stack', style: { gap: '8px' } },
+        h('button', {
+          class: 'btn btn-outline btn-sm',
+          text: '📤 Export hobbies first',
+          onclick: () => { exportHobbies(); return false; }, // keep the dialog open
+        }),
+        h('button', {
+          class: 'btn btn-outline btn-sm',
+          text: '📤 Export management first',
+          onclick: () => { exportManagement(); return false; },
+        }))),
+    actions: [
+      { label: 'Cancel', kind: 'ghost' },
+      {
+        label: 'Delete everything',
+        kind: 'danger',
+        onClick: () => {
+          clearHobbiesData();
+          clearManagementData();
+          toast('All data deleted');
+        },
+      },
+    ],
+  });
 }
 
 // ----------------------------------------------------------------------- about
@@ -307,7 +394,7 @@ function aboutGroup() {
     settingRow({
       emoji: '🌍',
       title: '90d for the web · v2',
-      sub: 'Companion to the Android app. Instant two-way sync through the same Firestore snapshot.',
+      sub: 'Companion to the Android app. Two independent sync channels: hobbies and management.',
       control: h('a', { class: 'btn btn-outline btn-sm', href: 'https://github.com/achrafaitibba/90d', target: '_blank', rel: 'noopener', text: 'Source' }),
     }),
     settingRow({
@@ -322,12 +409,39 @@ export function settingsScreen() {
   const node = h('div', null,
     header({ eyebrow: 'Settings', title: 'Preferences' }),
     accountGroup(),
-    syncGroup(),
+    syncGroup(DOMAINS.HOBBY, {
+      title: 'Cloud sync · hobbies',
+      emoji: '☁️',
+      description: {
+        title: 'Hobbies sync channel',
+        sub: 'Hobbies, logs, ratings, tasks and the challenge start sync in their own snapshot document.',
+      },
+    }),
+    syncGroup(DOMAINS.MANAGEMENT, {
+      title: 'Cloud sync · management',
+      emoji: '🗂️',
+      description: {
+        title: 'Management sync channel',
+        sub: 'Projects, tickets, notes and checklist rows sync in a separate document with its own status and restore.',
+      },
+    }),
     themeGroup(),
     challengeGroup(),
-    dataGroup(),
+    h('div', { class: 'group-label', text: 'Hobbies data' }),
+    hobbiesDataGroup(),
+    h('div', { class: 'group-label', text: 'Management data' }),
+    managementDataGroup(),
+    h('div', { class: 'group-label', text: 'Danger zone' }),
+    group([
+      settingRow({
+        emoji: '🗑️',
+        title: 'Clear everything',
+        sub: 'Delete all hobbies and all projects/notes data from every device. This cannot be undone.',
+        control: h('button', { class: 'btn btn-danger btn-sm', text: 'Clear', onclick: openClearEverythingDialog }),
+      }),
+    ]),
     aboutGroup(),
-    h('div', { class: 'settings-footer', text: 'Web v2 — instant two-way sync. The phone remains the source of truth when a record was edited on both sides while it was offline.' }),
+    h('div', { class: 'settings-footer', text: 'Web v2 — two independent sync channels. The phone remains the source of truth for records edited on both sides while it was offline.' }),
     h('div', { style: { height: '12px' } }),
   );
   return { node, wide: false };

@@ -32,6 +32,9 @@ const PATHS = {
   book: '<path d="M4 5a2 2 0 0 1 2-2h13v18H6a2 2 0 0 0-2 2z"/><path d="M4 19h15"/>',
   alarm: '<circle cx="12" cy="13" r="7"/><path d="M12 10v3.5l2 1.5"/><path d="M5 3l-2 2M19 3l2 2"/>',
   barChart: '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
+  kanban: '<rect x="3" y="4" width="5" height="16" rx="1.5"/><rect x="10" y="4" width="5" height="10" rx="1.5"/><rect x="17" y="4" width="4" height="13" rx="1.5"/>',
+  note: '<path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5"/><path d="M9 13l1.5 1.5L13 12"/><path d="M9 17.5h6"/>',
+  folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
 };
 
 export function icon(name, size = 22, strokeWidth = 1.8) {

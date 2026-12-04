@@ -5,6 +5,7 @@ import { h, toast } from './dom.js';
 import { icon } from './icons.js';
 import { navigate } from './router.js';
 import { store } from './store.js';
+import { DOMAINS } from './snapshot.js';
 import { relativeTime } from './dates.js';
 
 const NAV = [
@@ -13,6 +14,25 @@ const NAV = [
   { route: '/calendar', label: 'Calendar', icon: 'calendar' },
   { route: '/settings', label: 'Settings', icon: 'settings' },
 ];
+
+// Project-management area: separated from the hobby tracker in the rail.
+const WORK_NAV = [
+  { route: '/projects', label: 'Projects', icon: 'kanban' },
+  { route: '/notes', label: 'Notes', icon: 'note' },
+];
+
+// Mobile keeps five destinations; Notes is reachable from the Projects screen.
+const MOBILE_NAV = [
+  { route: '/today', label: 'Today', icon: 'home' },
+  { route: '/hobbies', label: 'Hobbies', icon: 'list' },
+  { route: '/calendar', label: 'Calendar', icon: 'calendar' },
+  { route: '/projects', label: 'Projects', icon: 'kanban' },
+  { route: '/settings', label: 'Settings', icon: 'settings' },
+];
+
+function isActive(route) {
+  return activeRoute === route || (route !== '/' && activeRoute.startsWith(`${route}/`));
+}
 
 let root = null;
 let getScreen = null;
@@ -27,15 +47,43 @@ export function activeNav() {
   return activeRoute;
 }
 
+function domainStates() {
+  return [store.domains.hobbies, store.domains.management];
+}
+
 export function syncStatus() {
   if (store.mode === 'demo') return { label: 'Demo data', cls: '', title: 'Demo mode — changes are not saved' };
   if (store.mode !== 'live') return { label: 'Not signed in', cls: '' };
-  if (!store.online && store.dirty) return { label: 'Offline · will retry', cls: 'queued', title: 'You are offline. Edits stay here and are written when the connection returns.' };
-  if (store.publishError) return { label: 'Save failed', cls: 'error', title: store.publishError };
-  if (store.publishing) return { label: 'Saving…', cls: 'pending', title: 'Writing your changes to the cloud' };
-  if (store.dirty) return { label: 'Unsaved changes', cls: 'pending', title: 'Saving shortly' };
-  if (store.lastRemoteAt) return { label: `Synced ${relativeTime(store.lastRemoteAt)}`, cls: 'ok', title: 'Up to date with the cloud snapshot' };
+  const states = domainStates();
+  const anyDirty = states.some((s) => s.dirty);
+  const anyPublishing = states.some((s) => s.publishing);
+  const failed = states.map((s) => s.publishError).find(Boolean);
+  if (!store.online && anyDirty) return { label: 'Offline · will retry', cls: 'queued', title: 'You are offline. Edits stay here and are written when the connection returns.' };
+  if (failed) return { label: 'Save failed', cls: 'error', title: failed };
+  if (anyPublishing) return { label: 'Saving…', cls: 'pending', title: 'Writing your changes to the cloud' };
+  if (anyDirty) return { label: 'Unsaved changes', cls: 'pending', title: 'Saving shortly' };
+  const last = Math.max(...states.map((s) => s.lastRemoteAt || 0));
+  if (last) return { label: `Synced ${relativeTime(last)}`, cls: 'ok', title: 'Up to date with the cloud snapshots' };
   return { label: 'Connecting…', cls: '' };
+}
+
+export function domainStatus(domain) {
+  if (store.mode === 'demo') return { label: 'Demo data', cls: '', title: 'Demo mode — changes are not saved' };
+  const state = store.domains[domain];
+  if (store.mode !== 'live') return { label: 'Not signed in', cls: '' };
+  if (!store.online && state.dirty) return { label: 'Offline · will retry', cls: 'queued', title: 'Edits stay here and are written when the connection returns.' };
+  if (state.publishError) return { label: 'Save failed', cls: 'error', title: state.publishError };
+  if (state.publishing) return { label: 'Saving…', cls: 'pending', title: 'Writing your changes to the cloud' };
+  if (state.dirty) return { label: 'Unsaved changes', cls: 'pending', title: 'Saving shortly' };
+  if (state.lastRemoteAt) return { label: `Synced ${relativeTime(state.lastRemoteAt)}`, cls: 'ok', title: 'Up to date with the cloud snapshot' };
+  return { label: 'Connecting…', cls: '' };
+}
+
+export function domainPill(domain) {
+  const status = domainStatus(domain);
+  return h('span', { class: `sync-pill ${status.cls}`, title: status.title || '' },
+    h('span', { class: 'sync-dot' }),
+    status.label);
 }
 
 function syncPillEl() {
@@ -46,7 +94,7 @@ function syncPillEl() {
 }
 
 function navItem(item) {
-  const active = activeRoute === item.route;
+  const active = isActive(item.route);
   return h('a', {
     class: `rail-item ${active ? 'active' : ''}`,
     href: `#${item.route}`,
@@ -56,7 +104,7 @@ function navItem(item) {
 }
 
 function mobileNavItem(item) {
-  const active = activeRoute === item.route;
+  const active = isActive(item.route);
   return h('a', {
     class: `mobile-nav-item ${active ? 'active' : ''}`,
     href: `#${item.route}`,
@@ -132,7 +180,8 @@ function appBanner() {
       h('span', { class: 'grow', text: 'Demo data — sign in with Google to see your real synced data.' }),
       h('a', { class: 'btn btn-outline btn-sm', href: window.location.pathname, text: 'Sign in' }));
   }
-  if (store.mode === 'live' && store.remoteState === 'empty') {
+  const anyDirty = store.domains.hobbies.dirty || store.domains.management.dirty;
+  if (store.mode === 'live' && store.domains.hobbies.remoteState === 'empty' && store.domains.management.remoteState === 'empty') {
     return h('div', { class: 'banner warn' },
       h('span', { text: '☁️' }),
       h('span', { class: 'grow', text: 'No synced data yet. Open the 90d app on your phone → Settings → Cloud sync → Sync now, then refresh this page.' }));
@@ -147,11 +196,12 @@ function appBanner() {
       h('span', { text: '⚠️' }),
       h('span', { class: 'grow', text: store.remoteError || 'Could not read your synced data.' }));
   }
-  if (store.publishError) {
+  const failedDomain = [DOMAINS.HOBBY, DOMAINS.MANAGEMENT].find((d) => store.domains[d].publishError);
+  if (failedDomain) {
     return h('div', { class: 'banner error' },
       h('span', { text: '⚠️' }),
-      h('span', { class: 'grow', text: `Your change could not be saved: ${store.publishError}` }),
-      h('button', { class: 'btn btn-danger btn-sm', text: 'Retry', onclick: () => store.publishNow() }));
+      h('span', { class: 'grow', text: `Your change could not be saved: ${store.domains[failedDomain].publishError}` }),
+      h('button', { class: 'btn btn-danger btn-sm', text: 'Retry', onclick: () => store.publishNow(failedDomain) }));
   }
   return null;
 }
@@ -176,13 +226,16 @@ export function renderApp(route) {
           style: { width: '100%', background: 'var(--primary)', color: 'var(--on-primary)', marginBottom: '8px' },
           onclick: () => navigate('/new-hobby'),
         }, icon('plus', 20), h('span', { text: 'New hobby' })),
-        NAV.map(navItem)),
+        NAV.map(navItem),
+        h('div', { class: 'rail-divider', role: 'separator' }),
+        h('div', { class: 'rail-section-label', text: 'Project management' }),
+        WORK_NAV.map(navItem)),
       railFoot(),
     ),
     h('main', { class: 'main' },
       h('div', { class: `content ${screen.wide ? 'wide' : ''}` }, banner, screen.node),
     ),
-    h('nav', { class: 'mobile-nav', 'aria-label': 'Main' }, NAV.map(mobileNavItem)),
+    h('nav', { class: 'mobile-nav', 'aria-label': 'Main' }, MOBILE_NAV.map(mobileNavItem)),
   );
 
   root.replaceChildren(shell);

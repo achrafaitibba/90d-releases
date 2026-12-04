@@ -15,12 +15,13 @@ import {
 } from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-firestore.js';
 
 import { firebaseConfig } from './config.js';
-import { canon, EMPTY_WIRE, mergeThreeWay, sameSnapshot, snapshotBytes } from './snapshot.js';
+import { canon, DOMAINS, EMPTY_WIRE, mergeThreeWay, snapshotBytes } from './snapshot.js';
 
 let app = null;
 let auth = null;
 let firestore = null;
 let unsubMain = null;
+let unsubManagement = null;
 
 export function initFirebase() {
   app = initializeApp(firebaseConfig);
@@ -76,19 +77,27 @@ export async function signOutUser() {
   await signOut(auth);
 }
 
-export function watch({ onUser, onSnapshotData, onError }) {
+export function watch({ onUser, onHobbySnapshot, onManagementSnapshot, onError }) {
   onAuthStateChanged(auth, (user) => {
     if (unsubMain) { unsubMain(); unsubMain = null; }
+    if (unsubManagement) { unsubManagement(); unsubManagement = null; }
     onUser(user);
     if (!user) return;
-    const mainRef = doc(firestore, 'users', user.uid, 'sync', 'main');
-    unsubMain = onSnapshot(mainRef, (snap) => {
-      onSnapshotData(snap.exists() ? (snap.data() || null) : null);
-    }, (err) => {
+    const handleError = (err) => {
       onError(err?.code === 'permission-denied'
         ? 'Firestore denied access to your data. Check that Firestore rules allow users/{uid}/sync/{doc} for the signed-in user.'
         : `Could not read synced data: ${err?.message || err}`);
-    });
+    };
+    unsubMain = onSnapshot(
+      doc(firestore, 'users', user.uid, 'sync', 'main'),
+      (snap) => onHobbySnapshot(snap.exists() ? (snap.data() || null) : null),
+      handleError,
+    );
+    unsubManagement = onSnapshot(
+      doc(firestore, 'users', user.uid, 'sync', 'management'),
+      (snap) => onManagementSnapshot(snap.exists() ? (snap.data() || null) : null),
+      handleError,
+    );
   });
 }
 
@@ -98,29 +107,43 @@ function sameData(a, b) {
 }
 
 /**
- * Transactional three-way merge + write. Returns the snapshot that ended up in
- * Firestore; the caller adopts it as its new local copy and base.
+ * Transactional three-way merge + write for one sync domain.
+ * Returns the snapshot that ended up in Firestore; the caller adopts it as its
+ * new local copy and base.
  */
-export async function mergeWrite(uid, base, local) {
-  const ref = doc(firestore, 'users', uid, 'sync', 'main');
+async function mergeWriteDomain(uid, docName, domain, base, local) {
+  const ref = doc(firestore, 'users', uid, 'sync', docName);
   return runTransaction(firestore, async (tx) => {
     const snap = await tx.get(ref);
     const remote = snap.exists() ? (snap.data() || EMPTY_WIRE) : EMPTY_WIRE;
-    const merged = mergeThreeWay(base || remote, local, remote, false);
+    const merged = mergeThreeWay(base || remote, local, remote, false, domain);
     const next = { ...merged, updatedAt: Date.now(), isMain: false };
     const bytes = snapshotBytes(next);
     if (bytes > 900 * 1024) {
-      throw new Error(`Snapshot is ~${Math.round(bytes / 1024)} KB, close to Firestore's 1 MiB document limit. Prune old logs or move to per-record documents.`);
+      throw new Error(`Snapshot is ~${Math.round(bytes / 1024)} KB, close to Firestore's 1 MiB document limit. Prune old data or move to per-record documents.`);
     }
     if (!snap.exists() || !sameData(next, remote)) tx.set(ref, next);
     return next;
   });
 }
 
-/** One-off read of the main snapshot (manual refresh). */
-export async function readMain(uid) {
+/** Hobbies domain → sync/main. */
+export function mergeWriteHobbies(uid, base, local) {
+  return mergeWriteDomain(uid, 'main', DOMAINS.HOBBY, base, local);
+}
+
+/** Projects/notes domain → sync/management. */
+export function mergeWriteManagement(uid, base, local) {
+  return mergeWriteDomain(uid, 'management', DOMAINS.MANAGEMENT, base, local);
+}
+
+/** One-off reads (manual refresh / pull only). */
+export async function readHobbies(uid) {
   const snap = await getDoc(doc(firestore, 'users', uid, 'sync', 'main'));
   return snap.exists() ? (snap.data() || null) : null;
 }
 
-export { sameSnapshot };
+export async function readManagement(uid) {
+  const snap = await getDoc(doc(firestore, 'users', uid, 'sync', 'management'));
+  return snap.exists() ? (snap.data() || null) : null;
+}

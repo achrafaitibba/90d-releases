@@ -1,8 +1,8 @@
 // Minimal service worker: cache the app shell so the web view opens fast and
 // survives a flaky connection. Data always comes from Firestore.
 
-// 733165b is stamped with the deploy commit so clients pick up new assets.
-const VERSION = '90d-web-733165b';
+// aa008be is stamped with the deploy commit so clients pick up new assets.
+const VERSION = '90d-web-aa008be';
 const SHELL = [
   './',
   './index.html',
@@ -37,6 +37,11 @@ const SHELL = [
   './js/screens/tomorrow.js',
   './js/screens/hobby-form.js',
   './js/screens/task-editor.js',
+  './js/project-dialogs.js',
+  './js/screens/projects.js',
+  './js/screens/project-board.js',
+  './js/screens/notes.js',
+  './js/screens/note-editor.js',
 ];
 
 self.addEventListener('install', (event) => {

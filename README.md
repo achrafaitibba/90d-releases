@@ -24,13 +24,45 @@ Everything the phone does except device-only features:
   (set/change/remove), export/import JSON, reset tracking, clear everything.
 - **Alarms are phone-only**: the web shows today's alarm times read-only.
 
+## Projects & notes
+
+The web client also ships a project-management area, independent from the hobby
+tracker (desktop rail: a separator + **Project management** section below
+Settings; mobile web: a fifth **Projects** bottom-nav item):
+
+- **Projects** — a kanban board with an ordered, **editable status list** per
+  project (defaults `Todo`, `In progress`, `Dev`, `Prod`), a default status used
+  for new tickets, ticket add/edit/move/delete and a project colour.
+- **Notes** — checklist notes (title + rows with a checkbox and an optional
+  hidden long-text *Details* section per row; tickets have the same details
+  field, mirrored with the linked row). A project's note
+  is created automatically; rows ↔ tickets are mirrored both ways (checking a
+  row marks the ticket done, adding a row creates a ticket in the default
+  status, editing either updates the other). A standalone note can be **moved
+  into a project**, turning its rows into tickets.
+- Moving a note into a project is **selective**: pick which rows become tickets;
+  the rest stay in the note. Empty rows are editor drafts only and never create
+  tickets.
+- Data lives in four collections (`projects`, `tickets`, `notes`, `noteRows`)
+  that sync through their **own** Firestore document and their own sync channel
+  (`sync/management`), separate from hobbies (`sync/main`). Settings therefore
+  has separate Sync/Restore buttons, separate export/import and separate clear
+  actions per domain, plus a guarded “clear everything” dialog that offers both
+  exports first. Contracts: [`../docs/PROJECTS_V2.md`](../docs/PROJECTS_V2.md),
+  [`../docs/SYNC_V3.md`](../docs/SYNC_V3.md).
+
 ## Sync V2 — instant and bidirectional
 
-The web and the phone both read and write the same snapshot document
-`users/{uid}/sync/main` through a Firestore **transaction**. Each side keeps the
-last snapshot it agreed on as a `base` and performs a **three-way merge**
-(base, local, remote) per record. The full rule set lives in
-[`../docs/SYNC_V2.md`](../docs/SYNC_V2.md).
+The web and the phone read and write **two independent snapshot documents**
+through Firestore transactions:
+
+- `users/{uid}/sync/main` — hobbies, logs, ratings, tasks, challenge start;
+- `users/{uid}/sync/management` — projects, tickets, notes, note rows.
+
+Each domain keeps its own `base` snapshot and runs a **three-way merge**
+(base, local, remote) per record, independently. The rule set lives in
+[`../docs/SYNC_V2.md`](../docs/SYNC_V2.md); the split and migration are in
+[`../docs/SYNC_V3.md`](../docs/SYNC_V3.md).
 
 - Web edits are written **immediately** — no "waiting for your phone" step.
 - The phone pulls on app launch, on resume, every 15 minutes (WorkManager), and
