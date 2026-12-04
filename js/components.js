@@ -310,7 +310,8 @@ export function challengeHeading(db) {
   if (!db.challengeStart) return null;
   const day = challengeDayNumber(db.challengeStart, todayKey());
   const streak = globalDayStreak(db);
-  return `Day ${day} of 90 · 🔥 ${streak}-day streak · started ${db.challengeStart}`;
+  // Non-breaking spaces keep the date and streak readable when the line wraps.
+  return `Day ${day} of 90 · 🔥 ${streak}-day\u00A0streak · started\u00A0${db.challengeStart}`;
 }
 
 export { greeting, navigate };
