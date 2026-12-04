@@ -1,0 +1,319 @@
+// Shared UI building blocks used by every screen.
+
+import { h } from './dom.js';
+import { icon } from './icons.js';
+import {
+  todayKey, minutesToLabel, greeting, challengeDayNumber, DAY_NAMES_SHORT,
+} from './dates.js';
+import {
+  TYPES, TYPE_LABELS, RATING_LABELS, amountText, targetStatus, unitStep, commentFor,
+  computeSummary, doneSubtaskIds, globalDayStreak, hobbyStreaks, isDone,
+  primaryLog, scheduleLine, scheduledOn, sessionLogs, subtasksOf, unitLabel,
+} from './logic.js';
+import {
+  adjustAmount, logSession, setHobbyComment, toggleCheck, toggleSubtask, unlogSession,
+} from './store.js';
+import { navigate } from './router.js';
+
+// ---------------------------------------------------------------- primitives
+
+export function checkButton({ checked, onToggle, small = false, label = '' }) {
+  return h('button', {
+    class: `check ${small ? 'sm' : ''} ${checked ? 'checked' : ''}`,
+    'aria-pressed': checked ? 'true' : 'false',
+    'aria-label': label || (checked ? 'Mark as not done' : 'Mark as done'),
+    onclick: (e) => { e.stopPropagation(); onToggle(); },
+    html: icon('check', small ? 13 : 15, 2.6).outerHTML,
+  });
+}
+
+export function typeBadge(type) {
+  const cls = type === TYPES.SUBTASKS ? 'badge-blue' : type === TYPES.OCCASIONAL ? 'badge-neutral' : 'badge-primary';
+  return h('span', { class: `badge ${cls}`, text: TYPE_LABELS[type] || type });
+}
+
+export function streakBadges(db, hobby) {
+  const s = hobbyStreaks(db, hobby);
+  const out = [];
+  if (hobby.showCalendarStreak && s.calendar > 0) {
+    out.push(h('span', { class: 'badge badge-amber', text: `🔥 ${s.calendar}` }));
+  }
+  if (hobby.showChallengeStreak && s.challengeTotal > 0) {
+    out.push(h('span', { class: 'badge badge-primary', text: `🔥 ${s.challengeDone}/${s.challengeTotal}` }));
+  }
+  if (hobby.showCounter && s.countExpected > 0) {
+    out.push(h('span', { class: 'badge badge-neutral', text: `${s.countDone}/${s.countExpected}` }));
+  }
+  return out;
+}
+
+export function emojiTile(hobby, size = 44) {
+  return h('span', {
+    class: 'emoji-tile',
+    style: {
+      '--tile-color': hobby.colorHex || '#16a34a',
+      width: `${size}px`, height: `${size}px`, flexBasis: `${size}px`,
+      fontSize: `${Math.round(size / 2)}px`,
+    },
+    text: hobby.icon || '🎯',
+  });
+}
+
+export function stars(rating, onSet, size = 24) {
+  const wrap = h('div', { class: 'stars' });
+  for (let i = 1; i <= 5; i += 1) {
+    wrap.appendChild(h('button', {
+      class: `star star-btn ${i <= rating ? 'filled' : ''}`,
+      style: { fontSize: `${size}px` },
+      'aria-label': `Rate ${i} of 5`,
+      title: RATING_LABELS[i],
+      text: '★',
+      onclick: () => onSet(i),
+    }));
+  }
+  return wrap;
+}
+
+export function sectionHead(title, caption) {
+  return h('div', { class: 'section-head' },
+    h('h2', { class: 'section-title', text: title }),
+    caption ? h('span', { class: 'section-caption', text: caption }) : null);
+}
+
+export const emptyHint = (text) => h('div', { class: 'empty', text });
+export const groupLabel = (text) => h('div', { class: 'group-label', text });
+
+export function header({ eyebrow, title, sub, challenge, right = [], back = null }) {
+  return h('div', { class: 'header-row' },
+    h('div', { class: 'header-left' },
+      h('div', { class: 'row', style: { gap: '10px', alignItems: 'flex-start' } },
+        back ? h('button', { class: 'back-btn', 'aria-label': 'Back', onclick: back, html: '‹' }) : null,
+        h('div', null,
+          eyebrow ? h('div', { class: 'header-eyebrow', text: eyebrow }) : null,
+          h('h1', { class: `screen-title ${back ? 'sm' : ''}`, text: title || '' }),
+          sub ? h('div', { class: 'header-sub', text: sub }) : null,
+          challenge ? h('div', { class: 'challenge-line', text: challenge }) : null,
+        ),
+      ),
+    ),
+    h('div', { class: 'header-right' }, right));
+}
+
+// --------------------------------------------------------------------- summary
+
+export function summaryCard(db) {
+  const key = todayKey();
+  const summary = computeSummary(db, key);
+  const challenge = db.challengeStart
+    ? `Day ${challengeDayNumber(db.challengeStart, key)} of 90`
+    : 'No active challenge';
+  const pct = Math.round(summary.progress * 100);
+  return h('section', { class: 'summary-card' },
+    h('div', { class: 'summary-pills' },
+      h('span', { class: 'summary-pill', html: '📌 Pinned · updates live' }),
+      h('span', { class: 'summary-pill subtle', text: challenge }),
+    ),
+    h('div', { class: 'summary-main' },
+      h('div', { class: 'summary-numbers' },
+        h('span', { class: 'summary-done', text: String(summary.done) }),
+        h('span', { class: 'summary-sep', text: '/' }),
+        h('span', { class: 'summary-total', text: String(summary.total) }),
+      ),
+      h('div', { class: 'summary-caption' },
+        h('div', { class: 'summary-caption-title', text: "Today's progress" }),
+        h('div', { class: 'summary-caption-sub', text: 'Resets at midnight' }),
+      ),
+    ),
+    h('div', { class: 'summary-progress' },
+      h('div', { class: 'summary-progress-fill', style: { width: `${pct}%` } })),
+  );
+}
+
+// --------------------------------------------------------------- hobby cards
+
+function commentField(db, hobby, key) {
+  const input = h('input', {
+    class: 'comment-input',
+    type: 'text',
+    placeholder: 'Add a comment…',
+    value: commentFor(db, hobby.id, key),
+    'data-focus': `comment-${hobby.id}-${key}`,
+    maxlength: '280',
+    'aria-label': `${hobby.name} comment`,
+  });
+  const commit = () => {
+    const value = input.value.trim();
+    if (value !== commentFor(db, hobby.id, key)) setHobbyComment(hobby.id, key, value);
+  };
+  input.addEventListener('blur', commit);
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); input.blur(); }
+    if (e.key === 'Escape') { input.value = commentFor(db, hobby.id, key); input.blur(); }
+  });
+  return input;
+}
+
+function measurementRows(db, hobby, key) {
+  const log = primaryLog(db, hobby.id, key);
+  const amounts = log?.amounts || {};
+  return hobby.measurements.map((m) => {
+    const value = Number(amounts[m.unit] || 0);
+    const status = targetStatus(value, m.target);
+    let badge = null;
+    if (m.target != null && value > 0) {
+      if (status < 0) badge = h('span', { class: 'badge badge-amber', text: 'Below' });
+      else if (status > 0) badge = h('span', { class: 'badge badge-primary', text: 'Above' });
+      else badge = h('span', { class: 'badge badge-primary', text: 'Met' });
+    }
+    return h('div', { class: 'measure-row' },
+      h('div', { class: 'row', style: { gap: '7px', minWidth: '0' } },
+        h('span', { class: 'measure-label', text: m.target != null ? `target ${amountText(m.target, m.unit, m.customUnit)}` : unitLabel(m.unit, m.customUnit) }),
+        badge),
+      h('div', { class: 'stepper' },
+        h('button', { class: 'step-btn', 'aria-label': `Decrease ${unitLabel(m.unit, m.customUnit)}`, text: '−', onclick: () => adjustAmount(hobby.id, key, m, -unitStep(m.unit)) }),
+        h('span', { class: 'step-value', text: amountText(value, m.unit, m.customUnit) }),
+        h('button', { class: 'step-btn', 'aria-label': `Increase ${unitLabel(m.unit, m.customUnit)}`, text: '+', onclick: () => adjustAmount(hobby.id, key, m, unitStep(m.unit)) }),
+      ),
+    );
+  });
+}
+
+function sessionCount(db, hobby, key) {
+  const count = sessionLogs(db, hobby.id, key).filter((l) => l.done).length;
+  if (!hobby.allowMultipleSessions || count === 0) return null;
+  return h('div', { class: 'small muted', text: `${count} session${count > 1 ? 's' : ''} logged today · extra sessions are added on the phone` });
+}
+
+function subtaskRows(db, hobby, key) {
+  const subs = subtasksOf(db, hobby.id);
+  const done = doneSubtaskIds(db, hobby.id, key);
+  if (!subs.length) return emptyHint('No subtasks');
+  return h('div', { class: 'stack', style: { gap: '2px' } }, subs.map((s) => h('button', {
+    class: `subtask-row ${done.has(s.id) ? 'checked' : ''}`,
+    onclick: () => toggleSubtask(hobby.id, s.id, key),
+  },
+  checkButton({ checked: done.has(s.id), small: true, onToggle: () => toggleSubtask(hobby.id, s.id, key) }),
+  h('span', { class: 'subtask-name', text: s.name }),
+  )));
+}
+
+function commonTaskRows(db, hobby, key) {
+  const subs = subtasksOf(db, hobby.id);
+  const chosen = [...(db.selections.get(`${hobby.id}|${key}`) || [])];
+  const done = doneSubtaskIds(db, hobby.id, key);
+  if (!subs.length) return null;
+  if (!chosen.length) return h('div', { class: 'small muted', text: 'Pick today’s items on your phone to log them here.' });
+  return h('div', { class: 'stack', style: { gap: '2px' } }, chosen.map((id) => {
+    const s = subs.find((x) => x.id === id);
+    if (!s) return null;
+    return h('button', { class: `subtask-row ${done.has(s.id) ? 'checked' : ''}`, onclick: () => toggleSubtask(hobby.id, s.id, key) },
+      checkButton({ checked: done.has(s.id), small: true, onToggle: () => toggleSubtask(hobby.id, s.id, key) }),
+      h('span', { class: 'subtask-name', text: s.name }));
+  }));
+}
+
+function subtitle(db, hobby, key) {
+  if (hobby.type === TYPES.OCCASIONAL) {
+    const n = sessionLogs(db, hobby.id, key).filter((l) => l.done).length;
+    return n > 0 ? `${n} session${n > 1 ? 's' : ''} today` : 'No schedule';
+  }
+  const line = scheduleLine(hobby);
+  if (hobby.type === TYPES.SUBTASKS) {
+    const subs = subtasksOf(db, hobby.id);
+    return subs.length ? `${line} · ${subs.length} subtasks` : line;
+  }
+  if (hobby.type === TYPES.COMMON_TASKS) {
+    const scheduled = scheduledOn(hobby, key);
+    if (!scheduled && hobby.alsoOccasional) return `Available today${line === 'No schedule' ? '' : ` · also ${line}`}`;
+    return hobby.alsoOccasional ? `${line} · also occasional` : line;
+  }
+  return line;
+}
+
+export function hobbyCard(db, hobby, key, { context = 'today', onOpen = null } = {}) {
+  const done = isDone(db, hobby, key);
+  const scheduled = hobby.type !== TYPES.OCCASIONAL && scheduledOn(hobby, key);
+
+  const titleBlock = h('span', { class: 'hobby-main' },
+    h('span', { class: 'hobby-title-line' },
+      h('span', { class: 'hobby-name', text: hobby.name }),
+      ...(context === 'today' ? streakBadges(db, hobby) : []),
+      typeBadge(hobby.type),
+      hobby.type === TYPES.SUBTASKS ? countBadge(subtasksOf(db, hobby.id), doneSubtaskIds(db, hobby.id, key), 'badge-blue') : null,
+      hobby.type === TYPES.COMMON_TASKS ? commonBadge(db, hobby, key) : null,
+    ),
+    h('div', { class: 'hobby-sub', text: subtitle(db, hobby, key) }),
+  );
+
+  const top = h('div', { class: 'hobby-top' },
+    emojiTile(hobby),
+    onOpen
+      ? h('button', { class: 'hobby-title-btn grow', style: { flex: '1', minWidth: '0' }, onclick: () => onOpen(hobby) }, titleBlock)
+      : titleBlock);
+
+  const body = h('div', { class: 'hobby-body' });
+
+  if (hobby.type === TYPES.SUBTASKS) {
+    body.appendChild(subtaskRows(db, hobby, key));
+  } else if (hobby.type === TYPES.COMMON_TASKS) {
+    body.appendChild(commonTaskRows(db, hobby, key));
+  } else if (hobby.type === TYPES.QUANTITY) {
+    body.appendChild(h('div', { class: 'row top', style: { gap: '10px' } },
+      checkButton({ checked: done, onToggle: () => toggleCheck(hobby.id, key) }),
+      h('div', { class: 'grow stack', style: { gap: '7px' } }, measurementRows(db, hobby, key))));
+    const sessions = sessionCount(db, hobby, key);
+    if (sessions) body.appendChild(sessions);
+  } else if (hobby.type === TYPES.OCCASIONAL) {
+    body.appendChild(h('div', { class: 'occasional-cta' },
+      h('span', { class: 'occasional-state', text: done ? 'Logged today' : 'Log when it happens' }),
+      h('button', {
+        class: `btn ${done ? 'btn-outline' : 'btn-ghost'} btn-sm`,
+        text: done ? 'Logged · undo' : 'Log today',
+        onclick: () => (done ? unlogSession(hobby.id, key) : logSession(hobby.id, key)),
+      }),
+    ));
+  } else {
+    body.appendChild(h('div', { class: 'row', style: { gap: '10px' } },
+      hobby.allowMultipleSessions
+        ? h('span', { class: 'small muted', text: `${sessionLogs(db, hobby.id, key).filter((l) => l.done).length} logged today` })
+        : checkButton({ checked: done, onToggle: () => toggleCheck(hobby.id, key) }),
+      h('span', { class: 'small muted', text: done ? 'Done today' : 'Tap to log' })));
+    const sessions = sessionCount(db, hobby, key);
+    if (sessions) body.appendChild(sessions);
+  }
+
+  body.appendChild(commentField(db, hobby, key));
+
+  return h('div', { class: `card hobby-card ${scheduled ? 'scheduled' : ''}` }, top, body);
+}
+
+function countBadge(subs, doneSet, cls) {
+  if (!subs.length) return null;
+  return h('span', { class: `badge ${cls}`, text: `${subs.filter((s) => doneSet.has(s.id)).length}/${subs.length}` });
+}
+
+function commonBadge(db, hobby, key) {
+  const subs = subtasksOf(db, hobby.id);
+  const chosen = [...(db.selections.get(`${hobby.id}|${key}`) || [])];
+  if (!subs.length) return null;
+  const done = doneSubtaskIds(db, hobby.id, key);
+  return h('span', { class: 'badge badge-primary', text: `${chosen.filter((id) => done.has(id)).length}/${chosen.length || subs.length}` });
+}
+
+// ------------------------------------------------------------ shell-ish bits
+
+export function syncPill() {
+  return h('span', { class: 'sync-pill', id: 'sync-pill' });
+}
+
+export function challengeHeading(db) {
+  if (!db.challengeStart) return null;
+  const day = challengeDayNumber(db.challengeStart, todayKey());
+  const streak = globalDayStreak(db);
+  return `Day ${day} of 90 · 🔥 ${streak}-day streak · started ${db.challengeStart}`;
+}
+
+export { greeting, navigate };
+
+// Re-exported for screens: the sync pill is built by the shell (it owns status).
+export { syncPillSlot } from './shell.js';

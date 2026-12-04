@@ -1,0 +1,59 @@
+// Minimal service worker: cache the app shell so the web view opens fast and
+// survives a flaky connection. Data always comes from Firestore.
+
+const VERSION = '90d-web-v2-1';
+const SHELL = [
+  './',
+  './index.html',
+  './assets/app.css',
+  './manifest.webmanifest',
+  './icons/icon.svg',
+  './js/main.js',
+  './js/config.js',
+  './js/dates.js',
+  './js/logic.js',
+  './js/snapshot.js',
+  './js/store.js',
+  './js/firebase.js',
+  './js/dom.js',
+  './js/icons.js',
+  './js/theme.js',
+  './js/shell.js',
+  './js/router.js',
+  './js/components.js',
+  './js/dayview.js',
+  './js/demo.js',
+  './js/screens/today.js',
+  './js/screens/hobbies.js',
+  './js/screens/detail.js',
+  './js/screens/calendar.js',
+  './js/screens/day.js',
+  './js/screens/settings.js',
+  './js/screens/signin.js',
+];
+
+self.addEventListener('install', (event) => {
+  event.waitUntil(caches.open(VERSION).then((cache) => cache.addAll(SHELL)).then(() => self.skipWaiting()));
+});
+
+self.addEventListener('activate', (event) => {
+  event.waitUntil(
+    caches.keys()
+      .then((keys) => Promise.all(keys.filter((key) => key !== VERSION).map((key) => caches.delete(key))))
+      .then(() => self.clients.claim()),
+  );
+});
+
+self.addEventListener('fetch', (event) => {
+  const { request } = event;
+  if (request.method !== 'GET') return;
+  const url = new URL(request.url);
+  if (url.origin !== location.origin) return; // Firebase/Google Fonts: network only.
+  event.respondWith(
+    caches.match(request).then((cached) => cached || fetch(request).then((response) => {
+      const copy = response.clone();
+      caches.open(VERSION).then((cache) => cache.put(request, copy)).catch(() => {});
+      return response;
+    }).catch(() => caches.match('./index.html'))),
+  );
+});

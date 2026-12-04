@@ -1,3 +1,46 @@
-<!doctype html><html><head><meta charset="utf-8"><title>90d</title>
-<style>body{font-family:system-ui;background:#0F172A;color:#F5F5F4;display:grid;place-items:center;height:100vh;margin:0}</style>
-</head><body><p>90d web — deploying…</p></body></html>
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>90d — Hobbies tracker</title>
+<meta name="description" content="Your offline-first hobby tracker, on the web. Sign in with Google to see the data your phone synced.">
+<meta name="theme-color" content="#0F172A">
+<meta name="color-scheme" content="dark light">
+<meta property="og:title" content="90d — Hobbies tracker">
+<meta property="og:description" content="Your offline-first hobby tracker, on the web.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://90d.achrafaitibba.com/">
+<link rel="manifest" href="./manifest.webmanifest">
+<link rel="icon" type="image/svg+xml" href="./icons/icon.svg">
+<link rel="apple-touch-icon" href="./icons/icon-180.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="./assets/app.css">
+<script>
+  // Apply the persisted theme before first paint (default: dark, like the app).
+  (function () {
+    try {
+      var mode = localStorage.getItem('90d.theme') || 'dark';
+      var dark = mode === 'dark' || (mode === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+      document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+      var meta = document.querySelector('meta[name="theme-color"]');
+      if (meta) meta.setAttribute('content', dark ? '#0F172A' : '#FCFDF7');
+    } catch (e) {}
+  })();
+</script>
+</head>
+<body>
+<div id="app">
+  <div class="boot-screen">
+    <div class="spinner"></div>
+    <div class="small">Loading…</div>
+  </div>
+</div>
+<noscript>
+  <div class="boot-screen">90d needs JavaScript enabled.</div>
+</noscript>
+<script type="module" src="./js/main.js"></script>
+</body>
+</html>
