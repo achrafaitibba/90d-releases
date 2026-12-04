@@ -78,7 +78,7 @@ body {
 
 button, input, textarea, select { font: inherit; color: inherit; }
 button { cursor: pointer; background: none; border: none; padding: 0; }
-a { color: var(--primary); }
+a { color: var(--primary); text-decoration: none; }
 :focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
 
 ::-webkit-scrollbar { width: 10px; height: 10px; }
