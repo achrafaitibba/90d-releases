@@ -118,6 +118,12 @@ export async function publishPending(uid, snapshot) {
   await setDoc(ref, snapshot);
 }
 
+/** Read this browser's own pending edits (after a reload). */
+export async function readPending(uid) {
+  const snap = await getDoc(doc(firestore, 'users', uid, 'sync', `${PENDING_DOC_PREFIX}${deviceId()}`));
+  return snap.exists() ? (snap.data() || null) : null;
+}
+
 /** One-off read of the main snapshot (used on first load before the listener). */
 export async function readMain(uid) {
   const snap = await getDoc(doc(firestore, 'users', uid, 'sync', 'main'));

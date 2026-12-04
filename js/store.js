@@ -1,7 +1,14 @@
 // Client-side store: the in-memory database, current user/mode, sync status and
 // every mutation the web client is allowed to write back to the phone.
+//
+// Write-back model: mutations are collected as "pending edits" (only the records
+// this browser changed — logs, day reviews, hobby comments). Publishing sends a
+// delta snapshot to `sync/pending_web_<device>`; the Android main device merges
+// it by record key and deletes the doc. Sending a delta (instead of the whole
+// database) means a stale web copy can never resurrect phone-deleted hobbies,
+// tasks, selections or day overrides.
 
-import { emptyDb, mergeRemote, serializeSnapshot } from './snapshot.js';
+import { emptyDb, mergeRemote, parseSnapshot, pendingSnapshot, reindex } from './snapshot.js';
 import { todayKey } from './dates.js';
 import { TYPES } from './logic.js';
 
@@ -21,6 +28,8 @@ export const store = {
   publishing: false,
   publishError: null,
   dirty: false,
+  /** Records changed on this browser and not yet confirmed merged by the phone. */
+  pendingEdits: { logs: new Map(), reviews: new Map(), comments: new Map() },
   onPublish: null, // set by firebase bootstrap
   onSignOut: null,
   refreshRemote: null,
@@ -50,15 +59,45 @@ export const store = {
     store.db = mergeRemote(store.db, remoteData, { authoritative });
     store.remoteUpdatedAt = Number(remoteData?.updatedAt) || 0;
     store.lastRemoteAt = Date.now();
-    if (!store.dirty && !store.pendingExists) store.remoteState = 'ready';
+    store.remoteState = 'ready';
+    // The phone merged everything we queued before publishing this snapshot.
+    if (authoritative) store.clearPendingEdits();
     store.emit();
   },
 
-  reloadFromSnapshot(remoteData, { authoritative = false } = {}) {
-    store.db = mergeRemote(emptyDb(), remoteData, { authoritative: true });
-    store.remoteUpdatedAt = Number(remoteData?.updatedAt) || 0;
-    store.lastRemoteAt = Date.now();
+  /**
+   * Re-queue edits from our own pending document after a page reload, so a
+   * second edit never overwrites the first one in Firestore.
+   */
+  absorbPending(data) {
+    if (!data) return;
+    const partial = parseSnapshot(data);
+    for (const log of partial.logs) {
+      const existing = store.db.logs.find((l) => l.id === log.id);
+      if (!existing) store.db.logs.push(log);
+      else if (log.loggedAt > existing.loggedAt) Object.assign(existing, log);
+      store.pendingEdits.logs.set(log.id, { ...log });
+    }
+    for (const [date, review] of partial.reviews) {
+      const existing = store.db.reviews.get(date);
+      if (!existing || review.updatedAt > existing.updatedAt) store.db.reviews.set(date, review);
+      store.pendingEdits.reviews.set(date, { ...review });
+    }
+    for (const [key, comment] of partial.comments) {
+      const existing = store.db.comments.get(key);
+      if (!existing || comment.updatedAt > existing.updatedAt) store.db.comments.set(key, comment);
+      store.pendingEdits.comments.set(key, { ...comment });
+    }
+    reindex(store.db);
+    store.pendingExists = true;
+    store.dirty = false;
     store.emit();
+  },
+
+  clearPendingEdits() {
+    store.pendingEdits.logs.clear();
+    store.pendingEdits.reviews.clear();
+    store.pendingEdits.comments.clear();
   },
 
   setPendingExists(exists) {
@@ -77,11 +116,13 @@ export const store = {
     clearTimeout(publishTimer);
     publishTimer = null;
     if (store.publishing) return;
+    const { logs, reviews, comments } = store.pendingEdits;
+    if (!logs.size && !reviews.size && !comments.size) return;
     store.publishing = true;
     store.publishError = null;
     store.emit();
     try {
-      const snapshot = serializeSnapshot(store.db);
+      const snapshot = pendingSnapshot(store.pendingEdits);
       await store.onPublish(snapshot);
       store.lastPublishAt = Date.now();
       store.dirty = false;
@@ -116,17 +157,34 @@ export function flushPublish() {
 }
 
 // ---------------------------------------------------------------- mutations
-// All mutations bump the record's edit timestamp, mark the store dirty and
-// schedule a debounced push of the full snapshot to `sync/pending_web_<id>`.
+// Every mutation rebuilds the lookup indexes (so new rows appear immediately),
+// records the touched record as a pending edit and schedules the debounced push.
 
 function nextId() {
   store.idCounter = (store.idCounter + 1) % 1000;
   return Date.now() * 1000 + store.idCounter;
 }
 
-function mutate(fn) {
+function mutate(fn, after) {
   fn(store.db);
+  reindex(store.db);
+  if (after) after();
   store.markDirty();
+}
+
+function trackLog(log) {
+  if (!log) return;
+  store.pendingEdits.logs.set(log.id, { ...log });
+}
+
+function trackReview(date) {
+  const review = store.db.reviews.get(date);
+  if (review) store.pendingEdits.reviews.set(date, { ...review });
+}
+
+function trackComment(hobbyId, key) {
+  const entry = store.db.comments.get(`${hobbyId}|${key}`);
+  if (entry) store.pendingEdits.comments.set(`${hobbyId}|${key}`, { ...entry });
 }
 
 function primaryLog(db, hobbyId, key) {
@@ -164,9 +222,10 @@ function upsertPrimary(db, hobbyId, key, patch) {
 }
 
 export function setCheckIn(hobbyId, key, done) {
+  let log = null;
   mutate((db) => {
-    upsertPrimary(db, hobbyId, key, { done });
-  });
+    log = upsertPrimary(db, hobbyId, key, { done });
+  }, () => trackLog(log));
 }
 
 export function toggleCheck(hobbyId, key) {
@@ -180,10 +239,11 @@ export function toggleCheck(hobbyId, key) {
     } else {
       const amounts = { ...(log?.amounts || {}) };
       for (const m of hobby.measurements) amounts[m.unit] = m.target ?? 0;
+      let updated = null;
       mutate((db) => {
-        const l = upsertPrimary(db, hobbyId, key, { done: true, amounts });
-        l.amount = Object.values(amounts)[0] ?? null;
-      });
+        updated = upsertPrimary(db, hobbyId, key, { done: true, amounts });
+        updated.amount = Object.values(amounts)[0] ?? null;
+      }, () => trackLog(updated));
     }
     return;
   }
@@ -196,12 +256,13 @@ export function adjustAmount(hobbyId, key, measurement, delta) {
   const log = latestSession(store.db, hobbyId, key);
   const current = Number(log?.amounts?.[measurement.unit] || 0);
   const next = Math.max(0, Math.round((current + delta) * 100) / 100);
+  let updated = null;
   mutate((db) => {
     const amounts = { ...(log?.amounts || {}), [measurement.unit]: next };
     const anyValue = Object.values(amounts).some((v) => v > 0);
-    const l = upsertPrimary(db, hobbyId, key, { done: anyValue, amounts });
-    l.amount = Object.values(amounts)[0] ?? null;
-  });
+    updated = upsertPrimary(db, hobbyId, key, { done: anyValue, amounts });
+    updated.amount = Object.values(amounts)[0] ?? null;
+  }, () => trackLog(updated));
 }
 
 export function setAmountValue(hobbyId, key, measurement, value) {
@@ -209,15 +270,17 @@ export function setAmountValue(hobbyId, key, measurement, value) {
   if (!hobby) return;
   const log = latestSession(store.db, hobbyId, key);
   const next = Math.max(0, Number(value) || 0);
+  let updated = null;
   mutate((db) => {
     const amounts = { ...(log?.amounts || {}), [measurement.unit]: next };
     const anyValue = Object.values(amounts).some((v) => v > 0);
-    const l = upsertPrimary(db, hobbyId, key, { done: anyValue, amounts });
-    l.amount = Object.values(amounts)[0] ?? null;
-  });
+    updated = upsertPrimary(db, hobbyId, key, { done: anyValue, amounts });
+    updated.amount = Object.values(amounts)[0] ?? null;
+  }, () => trackLog(updated));
 }
 
 export function toggleSubtask(hobbyId, subtaskId, key) {
+  let touched = null;
   mutate((db) => {
     const entries = db.logsByDay.get(`${hobbyId}|${key}`) || [];
     const existing = entries.find((l) => l.subtaskId === subtaskId);
@@ -225,8 +288,9 @@ export function toggleSubtask(hobbyId, subtaskId, key) {
     if (existing) {
       existing.done = !existing.done;
       existing.loggedAt = now;
+      touched = existing;
     } else {
-      db.logs.push({
+      touched = {
         id: nextId(),
         hobbyId,
         date: key,
@@ -236,14 +300,16 @@ export function toggleSubtask(hobbyId, subtaskId, key) {
         amount: null,
         comment: null,
         loggedAt: now,
-      });
+      };
+      db.logs.push(touched);
     }
-  });
+  }, () => trackLog(touched));
 }
 
 export function logSession(hobbyId, key) {
+  let created = null;
   mutate((db) => {
-    db.logs.push({
+    created = {
       id: nextId(),
       hobbyId,
       date: key,
@@ -253,20 +319,23 @@ export function logSession(hobbyId, key) {
       amount: null,
       comment: null,
       loggedAt: Date.now(),
-    });
-  });
+    };
+    db.logs.push(created);
+  }, () => trackLog(created));
 }
 
 export function unlogSession(hobbyId, key) {
   const log = latestSession(store.db, hobbyId, key);
   if (!log) return;
+  let touched = null;
   mutate((db) => {
-    const l = db.logs.find((row) => row.id === log.id);
-    if (l) {
-      l.done = false;
-      l.loggedAt = Date.now();
+    const row = db.logs.find((l) => l.id === log.id);
+    if (row) {
+      row.done = false;
+      row.loggedAt = Date.now();
+      touched = row;
     }
-  });
+  }, () => trackLog(touched));
 }
 
 export function setHobbyComment(hobbyId, key, comment) {
@@ -277,7 +346,7 @@ export function setHobbyComment(hobbyId, key, comment) {
       comment,
       updatedAt: Date.now(),
     });
-  });
+  }, () => trackComment(hobbyId, key));
 }
 
 function ensureReview(db, key) {
@@ -294,7 +363,7 @@ export function setRating(key, rating) {
     const review = ensureReview(db, key);
     review.rating = rating;
     review.updatedAt = Date.now();
-  });
+  }, () => trackReview(key));
 }
 
 export function setCompleted(key, completed) {
@@ -302,7 +371,7 @@ export function setCompleted(key, completed) {
     const review = ensureReview(db, key);
     review.completed = completed;
     review.updatedAt = Date.now();
-  });
+  }, () => trackReview(key));
 }
 
 export function setDaySummary(key, summary) {
@@ -310,7 +379,7 @@ export function setDaySummary(key, summary) {
     const review = ensureReview(db, key);
     review.summary = summary;
     review.updatedAt = Date.now();
-  });
+  }, () => trackReview(key));
 }
 
 export function currentToday() {

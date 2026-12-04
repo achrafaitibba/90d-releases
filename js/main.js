@@ -6,11 +6,11 @@ import { applyTheme } from './theme.js';
 import { initShell, renderApp } from './shell.js';
 import { startRouter, route, currentRoute } from './router.js';
 import { store, flushPublish } from './store.js';
-import { parseSnapshot } from './snapshot.js';
+import { emptyDb, parseSnapshot } from './snapshot.js';
 import buildDemoSnapshot from './demo.js';
 import {
-  initFirebase, watch, publishPending, readMain, completeRedirectSignIn, signOutUser,
-  friendlyAuthError,
+  initFirebase, watch, publishPending, readMain, readPending, completeRedirectSignIn,
+  signOutUser, friendlyAuthError,
 } from './firebase.js';
 import { loadingScreen, signInScreen, errorScreen } from './screens/signin.js';
 import { todayScreen } from './screens/today.js';
@@ -95,10 +95,23 @@ function applyRemote(data) {
   store.setRemote(data, { authoritative });
 }
 
+/** Forget account-scoped local state (switching or leaving an account). */
+function resetLocalState() {
+  store.db = emptyDb();
+  store.clearPendingEdits();
+  store.pendingExists = false;
+  store.dirty = false;
+  store.lastPublishAt = 0;
+  store.remoteUpdatedAt = 0;
+  store.lastRemoteAt = 0;
+  store.remoteError = null;
+}
+
 function startLive() {
   store.mode = 'live';
   store.remoteState = 'loading';
   store.emit();
+  let pendingAbsorbed = false;
 
   initFirebase();
 
@@ -125,6 +138,11 @@ function startLive() {
   watch({
     onUser(user) {
       if (user) {
+        const changedAccount = store.user?.uid !== user.uid;
+        if (changedAccount) {
+          resetLocalState();
+          pendingAbsorbed = false;
+        }
         store.setUser({
           uid: user.uid,
           displayName: user.displayName,
@@ -135,6 +153,8 @@ function startLive() {
         store.remoteState = 'loading';
         store.emit();
       } else {
+        resetLocalState();
+        pendingAbsorbed = false;
         store.user = null;
         store.mode = 'auth';
         store.emit();
@@ -143,6 +163,14 @@ function startLive() {
     onSnapshotData(data) {
       if (!store.user) return;
       applyRemote(data);
+      if (!pendingAbsorbed && data) {
+        pendingAbsorbed = true;
+        // Edits published before a page reload live in our own pending doc:
+        // re-queue them so the next publish does not drop them.
+        readPending(store.user.uid)
+          .then((pending) => { if (pending) store.absorbPending(pending); })
+          .catch(() => {});
+      }
     },
     onPending(exists) {
       store.pendingExists = exists;

@@ -242,6 +242,58 @@ export function mergeRemote(db, remoteData, { authoritative = false } = {}) {
   return reindex(out);
 }
 
+export function logToWire(l) {
+  return {
+    id: l.id,
+    hobbyId: l.hobbyId,
+    date: l.date,
+    subtaskId: l.subtaskId == null ? -1 : l.subtaskId,
+    done: l.done,
+    amounts: l.amounts,
+    comment: l.comment || '',
+    loggedAt: l.loggedAt,
+  };
+}
+
+export function reviewToWire(r) {
+  return {
+    date: r.date,
+    rating: r.rating,
+    summary: r.summary,
+    completed: r.completed,
+    updatedAt: r.updatedAt,
+  };
+}
+
+export function commentToWire(c) {
+  return { hobbyId: c.hobbyId, date: c.date, comment: c.comment, updatedAt: c.updatedAt };
+}
+
+/**
+ * Delta snapshot for `sync/pending_web_*`: only the records this browser
+ * edited. Structure arrays stay empty so a phone-side deletion can never be
+ * resurrected by a stale web copy, and the phone's identity remap resolves the
+ * hobby/subtask ids because they are the main snapshot's canonical ids.
+ */
+export function pendingSnapshot(pendingEdits, now = Date.now()) {
+  return {
+    schemaVersion: SNAPSHOT_SCHEMA,
+    updatedAt: now,
+    isMain: false,
+    challengeStart: '',
+    challengeStartUpdatedAt: 0,
+    hobbies: [],
+    subtasks: [],
+    logs: [...pendingEdits.logs.values()].map(logToWire),
+    reviews: [...pendingEdits.reviews.values()].map(reviewToWire),
+    comments: [...pendingEdits.comments.values()].map(commentToWire),
+    todos: [],
+    libraryTasks: [],
+    commonTaskSelections: [],
+    dayOverrides: [],
+  };
+}
+
 /** Serialise the in-memory database to the Firestore snapshot shape. */
 export function serializeSnapshot(db, { isMain = false, now = Date.now() } = {}) {
   const reviews = [...db.reviews.values()].sort((a, b) => (a.date < b.date ? -1 : 1));
@@ -284,23 +336,8 @@ export function serializeSnapshot(db, { isMain = false, now = Date.now() } = {})
       showCounter: h.showCounter,
     })),
     subtasks: db.subtasks.map((s) => ({ id: s.id, hobbyId: s.hobbyId, name: s.name, position: s.position })),
-    logs: db.logs.map((l) => ({
-      id: l.id,
-      hobbyId: l.hobbyId,
-      date: l.date,
-      subtaskId: l.subtaskId == null ? -1 : l.subtaskId,
-      done: l.done,
-      amounts: l.amounts,
-      comment: l.comment || '',
-      loggedAt: l.loggedAt,
-    })),
-    reviews: reviews.map((r) => ({
-      date: r.date,
-      rating: r.rating,
-      summary: r.summary,
-      completed: r.completed,
-      updatedAt: r.updatedAt,
-    })),
+    logs: db.logs.map(logToWire),
+    reviews: reviews.map(reviewToWire),
     todos: db.todos.map((t) => ({
       id: t.id,
       date: t.date,
@@ -311,7 +348,7 @@ export function serializeSnapshot(db, { isMain = false, now = Date.now() } = {})
       preReminderMinutes: t.preReminderMinutes,
       done: t.done,
     })),
-    comments: comments.map((c) => ({ hobbyId: c.hobbyId, date: c.date, comment: c.comment, updatedAt: c.updatedAt })),
+    comments: comments.map(commentToWire),
     libraryTasks: db.libraryTasks.map((t) => ({
       id: t.id,
       title: t.title,

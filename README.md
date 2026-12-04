@@ -79,24 +79,33 @@ Enforce HTTPS once the certificate is ready).
 
 ## How writes flow
 
-| Web action | Firestore record | Phone behaviour after merge |
-|---|---|---|
-| Toggle check-in / quantity / subtask | `logs[]` (`loggedAt`) | updated in place |
-| Log occasional / extra session | `logs[]` new row | inserted |
-| Undo a log | `logs[]` `done=false` (`loggedAt`) | updated in place |
-| Hobby comment | `comments[]` (`updatedAt`) | updated in place |
-| Day rating / completed / note | `reviews[]` (`updatedAt`) | last-write-wins |
-| Export | — | download only |
+The web never publishes the whole database: it sends a **delta** (only the
+records it edited) so a stale browser tab can never resurrect a hobby, task or
+day override deleted on the phone. The phone resolves hobby/subtask ids through
+an identity remap added to `mergeSnapshot`, then merges record by record.
 
-Requires the Android build with sync schema **v9** (merge upserts + comment
-timestamps) and **"This is the main device"** enabled on the phone, because the
-main device is the only one that merges `pending_*` snapshots.
+| Web action | Delta record | Phone behaviour after merge |
+|---|---|---|
+| Toggle check-in / quantity / subtask | `logs[]` (`loggedAt`) | updated in place / inserted |
+| Log occasional session | `logs[]` new row (`loggedAt`) | inserted |
+| Undo a log | `logs[]` `done=false` (`loggedAt`) | updated in place |
+| Hobby comment | `comments[]` (`updatedAt`) | last-write-wins |
+| Day rating / completed / note | `reviews[]` (`updatedAt`) | last-write-wins |
+| Export | — | full snapshot download only |
+
+Pending edits survive a page reload: the browser re-reads its own
+`pending_web_<id>` document and re-queues those records until the phone deletes
+the document during a merged sync.
+
+Requires the Android build with sync schema **v9** (merge upserts, comment
+timestamps, identity remap) and **"This is the main device"** enabled on the
+phone, because the main device is the only one that merges `pending_*`
+snapshots.
 
 Limitations (by design, for now): no creating/editing/deleting hobbies, no task
-library or todo editing, no deleting individual sessions (undo marks them
-not-done), and a very large history (approaching Firestore's 1 MiB document cap)
-would need pagination. Alarms, notifications and the updated Android app install
-remain phone-only.
+library or todo editing, and extra sessions beyond the first are logged on the
+phone (the phone's merge identifies a day's log by hobby+date, so the web only
+updates that row). Alarms and notifications remain phone-only.
 
 ## Layout notes
 
