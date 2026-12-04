@@ -138,6 +138,11 @@ function syncGroup() {
       title: 'Instant, two-way',
       sub: 'Edits are written to the cloud immediately. The phone pulls them when you open the app, on resume, and every 15 minutes.',
     }),
+    settingRow({
+      emoji: '📲',
+      title: 'Requires Android app 2.0.52 or newer',
+      sub: 'The new sync format needs the V2 app update. Until the phone installs it, web edits can be overwritten by the old single-device sync.',
+    }),
   ]);
 }
 
