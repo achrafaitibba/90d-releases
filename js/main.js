@@ -176,6 +176,10 @@ function boot() {
     if (document.visibilityState === 'hidden') flushPublish();
   });
 
+  if ('serviceWorker' in navigator && location.protocol === 'https:') {
+    navigator.serviceWorker.register('./sw.js').catch(() => {});
+  }
+
   if (DEMO) {
     if (!isFirebaseConfigured) fatalError = 'Firebase config is missing.';
     loadDemo();
@@ -188,10 +192,6 @@ function boot() {
   }
   startLive();
   render();
-
-  if ('serviceWorker' in navigator && location.protocol === 'https:') {
-    navigator.serviceWorker.register('./sw.js').catch(() => {});
-  }
 }
 
 boot();
