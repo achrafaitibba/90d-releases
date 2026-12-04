@@ -50,7 +50,7 @@ function buildDemoSnapshot() {
       days: '', specificDates: '', specificDatesRepeat: 'OFF',
       reminderMinutes: -1, endTimeMinutes: -1, preReminderMinutes: 10,
       sortOrder: 3, createdAt: dt(40).valueOf(),
-      allowMultipleSessions: false, alsoOccasional: false,
+      allowMultipleSessions: true, alsoOccasional: false,
       showCalendarStreak: true, showChallengeStreak: false, showCounter: false,
     },
     {

@@ -5,12 +5,12 @@ import { DEMO, isFirebaseConfigured } from './config.js';
 import { applyTheme } from './theme.js';
 import { initShell, renderApp } from './shell.js';
 import { startRouter, route, currentRoute } from './router.js';
-import { store, flushPublish } from './store.js';
-import { emptyDb, parseSnapshot } from './snapshot.js';
+import { store, flushPublish, resetLocalState } from './store.js';
+import { parseSnapshot } from './snapshot.js';
 import buildDemoSnapshot from './demo.js';
 import {
-  initFirebase, watch, publishPending, readMain, readPending, completeRedirectSignIn,
-  signOutUser, friendlyAuthError,
+  initFirebase, watch, mergeWrite, readMain, completeRedirectSignIn, signOutUser,
+  friendlyAuthError,
 } from './firebase.js';
 import { loadingScreen, signInScreen, errorScreen } from './screens/signin.js';
 import { todayScreen } from './screens/today.js';
@@ -19,6 +19,8 @@ import { detailScreen } from './screens/detail.js';
 import { calendarScreen } from './screens/calendar.js';
 import { dayScreen } from './screens/day.js';
 import { settingsScreen } from './screens/settings.js';
+import { tomorrowScreen } from './screens/tomorrow.js';
+import { hobbyFormScreen } from './screens/hobby-form.js';
 
 const root = document.getElementById('app');
 let fatalError = null;
@@ -36,6 +38,9 @@ function registerRoutes() {
   route('/hobby/:id', (params) => detailScreen(params.id));
   route('/calendar', () => calendarScreen());
   route('/day/:key', (params) => dayScreen(params.key));
+  route('/tomorrow', () => tomorrowScreen());
+  route('/new-hobby', () => hobbyFormScreen(null));
+  route('/hobby/:id/edit', (params) => hobbyFormScreen(params.id));
   route('/settings', () => settingsScreen());
   route('/', () => todayScreen());
 }
@@ -77,41 +82,19 @@ function renderNow() {
 function loadDemo() {
   store.db = parseSnapshot(buildDemoSnapshot());
   store.remoteState = 'ready';
-  store.remoteUpdatedAt = Date.now();
   store.lastRemoteAt = Date.now();
   store.mode = 'demo';
   store.emit();
 }
 
 function applyRemote(data) {
-  if (!data) {
-    store.remoteState = 'empty';
-    store.remoteError = null;
-    store.emit();
-    return;
-  }
-  const remoteUpdatedAt = Number(data.updatedAt) || 0;
-  const authoritative = remoteUpdatedAt > store.lastPublishAt && !store.pendingExists;
-  store.setRemote(data, { authoritative });
-}
-
-/** Forget account-scoped local state (switching or leaving an account). */
-function resetLocalState() {
-  store.db = emptyDb();
-  store.clearPendingEdits();
-  store.pendingExists = false;
-  store.dirty = false;
-  store.lastPublishAt = 0;
-  store.remoteUpdatedAt = 0;
-  store.lastRemoteAt = 0;
-  store.remoteError = null;
+  store.setRemote(data);
 }
 
 function startLive() {
   store.mode = 'live';
   store.remoteState = 'loading';
   store.emit();
-  let pendingAbsorbed = false;
 
   initFirebase();
 
@@ -123,10 +106,10 @@ function startLive() {
       render();
     }
   };
-  store.onPublish = async (snapshot) => {
+  store.onPublish = async (base, local) => {
     const uid = store.user?.uid;
     if (!uid) throw new Error('Not signed in');
-    await publishPending(uid, snapshot);
+    return mergeWrite(uid, base, local);
   };
   store.refreshRemote = async () => {
     const uid = store.user?.uid;
@@ -139,10 +122,7 @@ function startLive() {
     onUser(user) {
       if (user) {
         const changedAccount = store.user?.uid !== user.uid;
-        if (changedAccount) {
-          resetLocalState();
-          pendingAbsorbed = false;
-        }
+        if (changedAccount) resetLocalState();
         store.setUser({
           uid: user.uid,
           displayName: user.displayName,
@@ -154,7 +134,6 @@ function startLive() {
         store.emit();
       } else {
         resetLocalState();
-        pendingAbsorbed = false;
         store.user = null;
         store.mode = 'auth';
         store.emit();
@@ -163,18 +142,6 @@ function startLive() {
     onSnapshotData(data) {
       if (!store.user) return;
       applyRemote(data);
-      if (!pendingAbsorbed && data) {
-        pendingAbsorbed = true;
-        // Edits published before a page reload live in our own pending doc:
-        // re-queue them so the next publish does not drop them.
-        readPending(store.user.uid)
-          .then((pending) => { if (pending) store.absorbPending(pending); })
-          .catch(() => {});
-      }
-    },
-    onPending(exists) {
-      store.pendingExists = exists;
-      store.emit();
     },
     onError(message) {
       store.remoteState = 'error';
@@ -198,11 +165,13 @@ function boot() {
   window.addEventListener('90d:refresh', render);
   store.subscribe(render);
 
-  // Best effort: queue unsaved edits when the tab is backgrounded or closed.
+  // Flush edits when the tab is hidden; retry when connectivity returns.
   window.addEventListener('pagehide', flushPublish);
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') flushPublish();
   });
+  window.addEventListener('online', () => store.setOnline(true));
+  window.addEventListener('offline', () => store.setOnline(false));
 
   if ('serviceWorker' in navigator && location.protocol === 'https:') {
     navigator.serviceWorker.register('./sw.js').catch(() => {});

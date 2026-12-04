@@ -1,15 +1,17 @@
 // Minimal service worker: cache the app shell so the web view opens fast and
 // survives a flaky connection. Data always comes from Firestore.
 
-// 93a1267 is stamped with the deploy commit so clients pick up new assets.
-const VERSION = '90d-web-93a1267';
+// 82b573e is stamped with the deploy commit so clients pick up new assets.
+const VERSION = '90d-web-82b573e';
 const SHELL = [
   './',
   './index.html',
   './assets/app.css',
+  './assets/forms.css',
   './manifest.webmanifest',
   './icons/icon.svg',
   './js/main.js',
+  './js/theme-boot.js',
   './js/config.js',
   './js/dates.js',
   './js/logic.js',
@@ -23,6 +25,7 @@ const SHELL = [
   './js/router.js',
   './js/components.js',
   './js/dayview.js',
+  './js/day-dialogs.js',
   './js/demo.js',
   './js/screens/today.js',
   './js/screens/hobbies.js',
@@ -31,6 +34,9 @@ const SHELL = [
   './js/screens/day.js',
   './js/screens/settings.js',
   './js/screens/signin.js',
+  './js/screens/tomorrow.js',
+  './js/screens/hobby-form.js',
+  './js/screens/task-editor.js',
 ];
 
 self.addEventListener('install', (event) => {

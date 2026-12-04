@@ -8,12 +8,14 @@ import {
   scheduledOn, showsOn, subtasksOf, todosFor,
 } from '../logic.js';
 import {
-  checkButton, challengeHeading, emptyHint, emojiTile, groupLabel, header, hobbyCard,
-  sectionHead, stars, summaryCard, syncPillSlot,
+  checkButton, challengeHeading, emptyHint, groupLabel, header, hobbyCard, sectionHead,
+  stars, summaryCard, syncPillSlot,
 } from '../components.js';
 import {
-  setCompleted, setRating, store, toggleCheck, toggleSubtask,
+  setCompleted, setRating, store, toggleCheck, toggleSubtask, toggleTodo,
 } from '../store.js';
+import { openHobbyTimeDialog, openCommonSelectionDialog } from '../day-dialogs.js';
+import { openTaskEditor } from '../screens/task-editor.js';
 import { navigate } from '../router.js';
 
 let planOpen = false;
@@ -68,38 +70,70 @@ function toggleQuick(db, hobby, key) {
   toggleCheck(hobby.id, key);
 }
 
+function timePrefix(db, hobby, key) {
+  const times = effectiveTimes(db, hobby, key);
+  if (times.start == null) return '';
+  return `${minutesToLabel(times.start)}${times.end != null ? ` – ${minutesToLabel(times.end)}` : ''} · `;
+}
+
 function planRow(db, hobby, key) {
   const done = isDone(db, hobby, key);
-  const times = effectiveTimes(db, hobby, key);
-  const timePrefix = times.start != null
-    ? `${minutesToLabel(times.start)}${times.end != null ? ` – ${minutesToLabel(times.end)}` : ''} · `
-    : '';
   const subs = subtasksOf(db, hobby.id);
   const isSub = hobby.type === TYPES.SUBTASKS && subs.length > 0;
+  const isCommon = hobby.type === TYPES.COMMON_TASKS;
   const doneSet = doneSubtaskIds(db, hobby.id, key);
   const chosen = [...(db.selections.get(`${hobby.id}|${key}`) || [])];
-  const isCommon = hobby.type === TYPES.COMMON_TASKS;
+  const canEditTime = hobby.type !== TYPES.OCCASIONAL;
   return h('div', { class: 'plan-row' },
     h('span', { style: { fontSize: '16px', width: '20px', textAlign: 'center' }, text: hobby.icon || '•' }),
     h('button', {
       class: `plan-text ${done ? 'done' : ''}`,
       style: { textAlign: 'left', padding: 0 },
       onclick: () => navigate(`/hobby/${hobby.id}`),
-      text: `${timePrefix}${hobby.name}${isSub ? ` · ${doneSet.size}/${subs.length}` : ''}`,
+      text: `${timePrefix(db, hobby, key)}${hobby.name}${isSub ? ` · ${doneSet.size}/${subs.length}` : ''}`,
     }),
     isSub
       ? h('span', { class: `badge ${doneSet.size === subs.length ? 'badge-primary' : 'badge-neutral'}`, text: `${doneSet.size}/${subs.length}` })
       : isCommon
-        ? h('span', { class: 'badge badge-primary', text: `${chosen.filter((id) => doneSet.has(id)).length}/${chosen.length}` })
+        ? h('div', { class: 'row', style: { gap: '6px' } },
+          h('span', { class: 'badge badge-primary', text: `${chosen.filter((id) => doneSet.has(id)).length}/${chosen.length}` }),
+          h('button', {
+            class: 'plan-edit',
+            'aria-label': 'Choose items',
+            title: 'Choose items',
+            onclick: () => openCommonSelectionDialog(hobby, key),
+            html: icon('list', 16).outerHTML,
+          }))
         : checkButton({ checked: done, onToggle: () => toggleQuick(db, hobby, key) }),
+    canEditTime
+      ? h('button', {
+        class: 'plan-edit',
+        'aria-label': 'Change time for this day',
+        title: 'Change time for this day',
+        onclick: () => openHobbyTimeDialog(hobby, key),
+        html: icon('pencil', 15).outerHTML,
+      })
+      : null,
   );
 }
 
-function taskPlanRow(todo) {
+function taskPlanRow(db, todo, key) {
   return h('div', { class: 'plan-row' },
     h('span', { style: { width: '20px', textAlign: 'center', fontSize: '15px' }, text: '📋' }),
-    h('span', { class: `plan-text ${todo.done ? 'done' : ''}`, text: `${todo.timeMinutes != null ? `${minutesToLabel(todo.timeMinutes)} · ` : ''}${todo.title}` }),
-    h('span', { class: 'badge badge-neutral', text: 'task' }),
+    h('button', {
+      class: `plan-text ${todo.done ? 'done' : ''}`,
+      style: { textAlign: 'left', padding: 0 },
+      onclick: () => openTaskEditor({ date: key, todo }),
+      text: `${todo.timeMinutes != null ? `${minutesToLabel(todo.timeMinutes)} · ` : ''}${todo.title}`,
+    }),
+    checkButton({ checked: todo.done, onToggle: () => toggleTodo(todo.id, !todo.done) }),
+    h('button', {
+      class: 'plan-edit',
+      'aria-label': 'Edit task',
+      title: 'Edit task',
+      onclick: () => openTaskEditor({ date: key, todo }),
+      html: icon('pencil', 15).outerHTML,
+    }),
   );
 }
 
@@ -112,7 +146,7 @@ function planCard(db, key) {
     : 'Nothing scheduled today';
 
   const body = h('div', { class: 'collapsible-body' });
-  if (planOpen && total) {
+  if (planOpen) {
     const scheduled = hobbies.filter((x) => x.type !== TYPES.OCCASIONAL);
     const occasional = hobbies.filter((x) => x.type === TYPES.OCCASIONAL);
     if (scheduled.length) {
@@ -123,10 +157,15 @@ function planCard(db, key) {
       body.appendChild(groupLabel('Occasional'));
       occasional.forEach((hobby) => body.appendChild(planRow(db, hobby, key)));
     }
-    if (todos.length) {
-      body.appendChild(groupLabel('Tasks'));
-      todos.forEach((todo) => body.appendChild(taskPlanRow(todo)));
-    }
+    body.appendChild(groupLabel('Tasks'));
+    todos.forEach((todo) => body.appendChild(taskPlanRow(db, todo, key)));
+    if (!todos.length) body.appendChild(h('div', { class: 'small muted', style: { padding: '4px 0' }, text: 'No tasks yet.' }));
+    body.appendChild(h('button', {
+      class: 'btn btn-ghost btn-sm',
+      style: { marginTop: '6px', alignSelf: 'center' },
+      text: '+ Add task',
+      onclick: () => openTaskEditor({ date: key }),
+    }));
   }
 
   return h('div', { class: 'card collapsible' },
@@ -137,9 +176,9 @@ function planCard(db, key) {
     },
     h('span', { class: 'card-title', text: "Today's plan" }),
     h('span', { class: 'section-caption', text: summaryText }),
-    planOpen ? h('span', { style: { color: 'var(--text-3)', display: 'inline-flex' }, html: icon('chevronUp', 16).outerHTML }) : h('span', { style: { color: 'var(--text-3)', display: 'inline-flex' }, html: icon('chevronDown', 16).outerHTML }),
+    h('span', { style: { color: 'var(--text-3)', display: 'inline-flex' }, html: icon(planOpen ? 'chevronUp' : 'chevronDown', 16).outerHTML }),
     ),
-    planOpen && total ? body : null,
+    planOpen ? body : null,
   );
 }
 
@@ -152,9 +191,9 @@ function tomorrowTeaser(db) {
   const items = [...names, ...todos];
   return h('div', null,
     sectionHead('Tomorrow'),
-    h('button', { class: 'card tomorrow-link', onclick: () => navigate(`/day/${tomorrow}`) },
+    h('button', { class: 'card tomorrow-link', onclick: () => navigate('/tomorrow') },
       h('div', { class: 'grow' },
-        h('div', { class: 'tomorrow-card-title', text: items.length ? 'Tomorrow’s plan' : 'Open tomorrow' }),
+        h('div', { class: 'tomorrow-card-title', text: items.length ? 'Tomorrow’s plan' : 'Plan tomorrow' }),
         h('div', { class: 'tomorrow-card-sub', text: items.length ? items.join(' · ') : 'Nothing scheduled yet' })),
       h('span', { style: { color: 'var(--text-3)' }, html: icon('arrowRight', 18).outerHTML })),
   );
@@ -183,15 +222,24 @@ export function todayScreen() {
   const scheduled = db.hobbies.filter((hobby) => hobby.type !== TYPES.OCCASIONAL && showsOn(hobby, key));
   const occasional = db.hobbies.filter((hobby) => hobby.type === TYPES.OCCASIONAL);
 
-  const hobbiesSection = db.hobbies.length
-    ? h('div', null,
-      sectionHead("Today's hobbies", `${Math.max(left, 0)} left`),
-      scheduled.length ? groupLabel('Scheduled') : null,
-      ...scheduled.map((hobby) => hobbyCard(db, hobby, key, { onOpen: (hh) => navigate(`/hobby/${hh.id}`) })),
-      occasional.length ? groupLabel('Occasional') : null,
-      ...occasional.map((hobby) => hobbyCard(db, hobby, key, { onOpen: (hh) => navigate(`/hobby/${hh.id}`) })),
-    )
-    : h('div', null, sectionHead("Today's hobbies"), emptyHint('No hobbies yet — create one in the Android app and it will appear here after sync.'));
+  const hobbiesSection = h('div', null,
+    h('div', { class: 'section-head' },
+      h('h2', { class: 'section-title', text: "Today's hobbies" }),
+      h('div', { class: 'row', style: { gap: '10px' } },
+        h('span', { class: 'section-caption', text: `${Math.max(left, 0)} left` }),
+        h('button', {
+          class: 'btn btn-ghost btn-sm',
+          text: '+ New',
+          onclick: () => navigate('/new-hobby'),
+        }))),
+    db.hobbies.length
+      ? h('div', null,
+        scheduled.length ? groupLabel('Scheduled') : null,
+        ...scheduled.map((hobby) => hobbyCard(db, hobby, key, { onOpen: (hh) => navigate(`/hobby/${hh.id}`) })),
+        occasional.length ? groupLabel('Occasional') : null,
+        ...occasional.map((hobby) => hobbyCard(db, hobby, key, { onOpen: (hh) => navigate(`/hobby/${hh.id}`) })))
+      : emptyHint('No hobbies yet — tap “New” to create one.'),
+  );
 
   const node = h('div', null,
     header({
@@ -205,7 +253,7 @@ export function todayScreen() {
           'aria-label': 'Alarms today',
           title: 'Alarms today',
           onclick: () => openAlarmsDialog(db, key),
-          html: '<span style="font-size:18px">⏰</span>',
+          html: '<span class="icon-emoji">⏰</span>',
         }),
       ],
     }),
@@ -215,7 +263,7 @@ export function todayScreen() {
     tomorrowTeaser(db),
     ratingCard(db, key),
     hobbiesSection,
-    h('div', { style: { height: '12px' } }),
+    h('div', { style: 'height:12px' }),
   );
   return { node, wide: false };
 }

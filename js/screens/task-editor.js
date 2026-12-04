@@ -1,0 +1,159 @@
+// Task / saved-task editor dialogs shared by Today, Day, Tomorrow and Hobbies.
+// Same behaviour as the Android TaskEditor dialog.
+
+import { h, dialog, toast } from '../dom.js';
+import { labelToMinutes, minutesToLabel } from '../dates.js';
+import {
+  deleteLibraryTask, deleteTodo, saveLibraryTask, saveTodo, store,
+} from '../store.js';
+
+function field(label, control) {
+  return h('div', { class: 'field' }, h('label', { text: label }), control);
+}
+
+function checkboxRow(label, checked) {
+  const input = h('input', { type: 'checkbox', checked });
+  return { node: h('label', { class: 'checkbox-row' }, input, h('span', { text: label })), input };
+}
+
+export function openTaskEditor({ date, todo = null, onSaved } = {}) {
+  const isEdit = Boolean(todo);
+  const titleInput = h('input', { type: 'text', value: todo?.title || '', placeholder: 'e.g. Gym', maxlength: '120' });
+  const startInput = h('input', { type: 'time', value: minutesToLabel(todo?.timeMinutes) });
+  const endInput = h('input', {
+    type: 'time',
+    value: minutesToLabel(todo?.endTimeMinutes),
+    disabled: todo?.timeMinutes == null,
+  });
+  const preInput = h('input', { type: 'number', min: '0', max: '1440', value: String(todo?.preReminderMinutes ?? 10) });
+  startInput.addEventListener('input', () => {
+    endInput.disabled = !startInput.value;
+    if (!startInput.value) endInput.value = '';
+  });
+
+  const library = store.db.libraryTasks;
+  let librarySelect = null;
+  if (library.length) {
+    librarySelect = h('select', null,
+      h('option', { value: '', text: '— none —' }),
+      library.map((task) => h('option', { value: String(task.id), text: task.title })));
+    librarySelect.addEventListener('change', () => {
+      const task = library.find((t) => String(t.id) === librarySelect.value);
+      if (!task) return;
+      titleInput.value = task.title;
+      startInput.value = minutesToLabel(task.timeMinutes);
+      endInput.value = minutesToLabel(task.endTimeMinutes);
+      preInput.value = String(task.preReminderMinutes ?? 10);
+      endInput.disabled = !startInput.value;
+    });
+  }
+
+  const save = () => {
+    const title = titleInput.value.trim();
+    if (!title) {
+      toast('Give the task a title', 'error');
+      return false;
+    }
+    saveTodo({
+      id: todo?.id,
+      date,
+      title,
+      timeMinutes: labelToMinutes(startInput.value),
+      endTimeMinutes: labelToMinutes(endInput.value),
+      preReminderMinutes: Number(preInput.value) || 0,
+      done: todo?.done ?? false,
+    });
+    toast(isEdit ? 'Task updated' : 'Task added');
+    if (onSaved) onSaved();
+    return true;
+  };
+
+  dialog({
+    title: isEdit ? 'Edit task' : 'Add task',
+    body: h('div', null,
+      field('Title', titleInput),
+      librarySelect ? field('From library', librarySelect) : null,
+      field('Start time', startInput),
+      field('End time', endInput),
+      field('Remind me before (minutes)', preInput),
+      h('div', { class: 'helper small muted', text: 'Alarms and reminders ring on the Android app.' })),
+    actions: [
+      isEdit ? {
+        label: 'Delete',
+        kind: 'danger',
+        onClick: () => {
+          deleteTodo(todo.id);
+          toast('Task deleted');
+          if (onSaved) onSaved();
+        },
+      } : null,
+      { label: 'Cancel', kind: 'ghost' },
+      { label: 'Save', kind: 'primary', onClick: save },
+    ].filter(Boolean),
+  });
+
+  setTimeout(() => titleInput.focus(), 40);
+}
+
+export function openLibraryEditor({ task = null, onSaved } = {}) {
+  const isEdit = Boolean(task);
+  const titleInput = h('input', { type: 'text', value: task?.title || '', placeholder: 'e.g. Weekly review', maxlength: '120' });
+  const startInput = h('input', { type: 'time', value: minutesToLabel(task?.timeMinutes) });
+  const endInput = h('input', {
+    type: 'time',
+    value: minutesToLabel(task?.endTimeMinutes),
+    disabled: task?.timeMinutes == null,
+  });
+  startInput.addEventListener('input', () => {
+    endInput.disabled = !startInput.value;
+    if (!startInput.value) endInput.value = '';
+  });
+  const preInput = h('input', { type: 'number', min: '0', max: '1440', value: String(task?.preReminderMinutes ?? 10) });
+  const detailsInput = h('textarea', { rows: '3', placeholder: 'Add details or instructions…', maxlength: '2000' });
+  detailsInput.value = task?.details || '';
+
+  const save = () => {
+    const title = titleInput.value.trim();
+    if (!title) {
+      toast('Give the task a title', 'error');
+      return false;
+    }
+    saveLibraryTask({
+      id: task?.id,
+      title,
+      timeMinutes: labelToMinutes(startInput.value),
+      endTimeMinutes: labelToMinutes(endInput.value),
+      preReminderMinutes: Number(preInput.value) || 0,
+      details: detailsInput.value,
+      createdAt: task?.createdAt || Date.now(),
+    });
+    toast(isEdit ? 'Saved task updated' : 'Task saved to library');
+    if (onSaved) onSaved();
+    return true;
+  };
+
+  dialog({
+    title: isEdit ? 'Edit saved task' : 'Save task',
+    body: h('div', null,
+      field('Title', titleInput),
+      field('Start time', startInput),
+      field('End time', endInput),
+      field('Remind me before (minutes)', preInput),
+      field('Details', detailsInput)),
+    actions: [
+      isEdit ? {
+        label: 'Delete',
+        kind: 'danger',
+        onClick: () => {
+          deleteLibraryTask(task.id);
+          toast('Saved task deleted');
+          if (onSaved) onSaved();
+        },
+      } : null,
+      { label: 'Cancel', kind: 'ghost' },
+      { label: 'Save', kind: 'primary', onClick: save },
+    ].filter(Boolean),
+  });
+
+  setTimeout(() => titleInput.focus(), 40);
+}

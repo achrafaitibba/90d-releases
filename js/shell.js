@@ -30,11 +30,12 @@ export function activeNav() {
 export function syncStatus() {
   if (store.mode === 'demo') return { label: 'Demo data', cls: '', title: 'Demo mode — changes are not saved' };
   if (store.mode !== 'live') return { label: 'Not signed in', cls: '' };
+  if (!store.online && store.dirty) return { label: 'Offline · will retry', cls: 'queued', title: 'You are offline. Edits stay here and are written when the connection returns.' };
   if (store.publishError) return { label: 'Save failed', cls: 'error', title: store.publishError };
-  if (store.publishing) return { label: 'Saving…', cls: 'pending', title: 'Uploading your changes' };
-  if (store.pendingExists) return { label: 'Waiting for your phone', cls: 'queued', title: 'Saved to the cloud queue. Your phone merges it on its next sync — open the app to sync.' };
-  if (store.lastRemoteAt) return { label: `Synced ${relativeTime(store.lastRemoteAt)}`, cls: 'ok', title: 'Up to date with the last phone sync' };
-  return { label: 'No synced data yet', cls: '' };
+  if (store.publishing) return { label: 'Saving…', cls: 'pending', title: 'Writing your changes to the cloud' };
+  if (store.dirty) return { label: 'Unsaved changes', cls: 'pending', title: 'Saving shortly' };
+  if (store.lastRemoteAt) return { label: `Synced ${relativeTime(store.lastRemoteAt)}`, cls: 'ok', title: 'Up to date with the cloud snapshot' };
+  return { label: 'Connecting…', cls: '' };
 }
 
 function syncPillEl() {
@@ -136,6 +137,11 @@ function appBanner() {
       h('span', { text: '☁️' }),
       h('span', { class: 'grow', text: 'No synced data yet. Open the 90d app on your phone → Settings → Cloud sync → Sync now, then refresh this page.' }));
   }
+  if (store.mode === 'live' && !store.online) {
+    return h('div', { class: 'banner warn' },
+      h('span', { text: '📡' }),
+      h('span', { class: 'grow', text: 'You are offline. Edits stay on this page and sync automatically when the connection returns.' }));
+  }
   if (store.mode === 'live' && store.remoteState === 'error') {
     return h('div', { class: 'banner error' },
       h('span', { text: '⚠️' }),
@@ -144,7 +150,7 @@ function appBanner() {
   if (store.publishError) {
     return h('div', { class: 'banner error' },
       h('span', { text: '⚠️' }),
-      h('span', { class: 'grow', text: `Your change could not be queued: ${store.publishError}` }),
+      h('span', { class: 'grow', text: `Your change could not be saved: ${store.publishError}` }),
       h('button', { class: 'btn btn-danger btn-sm', text: 'Retry', onclick: () => store.publishNow() }));
   }
   return null;
@@ -164,7 +170,13 @@ export function renderApp(route) {
         h('span', null,
           h('div', { class: 'rail-brand-name', text: '90d' }),
           h('div', { class: 'rail-brand-sub', text: 'Hobbies tracker' }))),
-      h('nav', { class: 'rail-nav', 'aria-label': 'Main' }, NAV.map(navItem)),
+      h('nav', { class: 'rail-nav', 'aria-label': 'Main' },
+        h('button', {
+          class: 'rail-item',
+          style: { width: '100%', background: 'var(--primary)', color: 'var(--on-primary)', marginBottom: '8px' },
+          onclick: () => navigate('/new-hobby'),
+        }, icon('plus', 20), h('span', { text: 'New hobby' })),
+        NAV.map(navItem)),
       railFoot(),
     ),
     h('main', { class: 'main' },

@@ -11,8 +11,10 @@ import {
   primaryLog, scheduleLine, scheduledOn, sessionLogs, subtasksOf, unitLabel,
 } from './logic.js';
 import {
-  adjustAmount, logSession, setHobbyComment, toggleCheck, toggleSubtask, unlogSession,
+  addSession, adjustAmount, removeSession, setCheckIn, setHobbyComment,
+  toggleCheck, toggleSubtask, unlogSession,
 } from './store.js';
+import { openCommonSelectionDialog } from './day-dialogs.js';
 import { navigate } from './router.js';
 
 // ---------------------------------------------------------------- primitives
@@ -48,15 +50,18 @@ export function streakBadges(db, hobby) {
 }
 
 export function emojiTile(hobby, size = 44) {
-  return h('span', {
+  const color = /^#[0-9a-f]{3,8}$/i.test(hobby.colorHex || '') ? hobby.colorHex : '#16a34a';
+  const el = h('span', {
     class: 'emoji-tile',
     style: {
-      '--tile-color': hobby.colorHex || '#16a34a',
       width: `${size}px`, height: `${size}px`, flexBasis: `${size}px`,
       fontSize: `${Math.round(size / 2)}px`,
     },
     text: hobby.icon || '🎯',
   });
+  // Object.assign does not set CSS custom properties; setProperty validates too.
+  el.style.setProperty('--tile-color', color);
+  return el;
 }
 
 export function stars(rating, onSet, size = 24) {
@@ -178,10 +183,27 @@ function measurementRows(db, hobby, key) {
   });
 }
 
-function sessionCount(db, hobby, key) {
-  const count = sessionLogs(db, hobby.id, key).filter((l) => l.done).length;
-  if (!hobby.allowMultipleSessions || count === 0) return null;
-  return h('div', { class: 'small muted', text: `${count} session${count > 1 ? 's' : ''} logged today · extra sessions are added on the phone` });
+function sessionsControl(db, hobby, key) {
+  if (!hobby.allowMultipleSessions) return null;
+  const sessions = sessionLogs(db, hobby.id, key).filter((l) => l.done).sort((a, b) => b.loggedAt - a.loggedAt);
+  const count = sessions.length;
+  return h('div', { class: 'row', style: { gap: '8px' } },
+    h('span', { class: 'muted small', text: 'Sessions' }),
+    h('div', { class: 'stepper' },
+      h('button', {
+        class: 'step-btn',
+        'aria-label': 'Remove the latest session',
+        text: '−',
+        onclick: () => {
+          if (!sessions.length) return;
+          if (count === 1) setCheckIn(hobby.id, key, false);
+          else removeSession(sessions[0].id);
+        },
+      }),
+      h('span', { class: 'step-value', text: String(count) }),
+      h('button', { class: 'step-btn', 'aria-label': 'Log another session', text: '+', onclick: () => addSession(hobby.id, key) }),
+    ),
+  );
 }
 
 function subtaskRows(db, hobby, key) {
@@ -201,15 +223,23 @@ function commonTaskRows(db, hobby, key) {
   const subs = subtasksOf(db, hobby.id);
   const chosen = [...(db.selections.get(`${hobby.id}|${key}`) || [])];
   const done = doneSubtaskIds(db, hobby.id, key);
-  if (!subs.length) return null;
-  if (!chosen.length) return h('div', { class: 'small muted', text: 'Pick today’s items on your phone to log them here.' });
-  return h('div', { class: 'stack', style: { gap: '2px' } }, chosen.map((id) => {
+  if (!subs.length) return h('div', { class: 'small muted', text: 'No saved items yet — add them in Edit hobby.' });
+  const rows = chosen.map((id) => {
     const s = subs.find((x) => x.id === id);
     if (!s) return null;
     return h('button', { class: `subtask-row ${done.has(s.id) ? 'checked' : ''}`, onclick: () => toggleSubtask(hobby.id, s.id, key) },
       checkButton({ checked: done.has(s.id), small: true, onToggle: () => toggleSubtask(hobby.id, s.id, key) }),
       h('span', { class: 'subtask-name', text: s.name }));
-  }));
+  }).filter(Boolean);
+  return h('div', { class: 'stack', style: { gap: '4px' } },
+    chosen.length ? rows : h('div', { class: 'small muted', text: 'Nothing chosen for today yet.' }),
+    h('button', {
+      class: 'btn btn-outline btn-sm',
+      style: { alignSelf: 'flex-start' },
+      text: chosen.length ? 'Change selection…' : 'Choose items…',
+      onclick: () => openCommonSelectionDialog(hobby, key),
+    }),
+  );
 }
 
 function subtitle(db, hobby, key) {
@@ -261,24 +291,26 @@ export function hobbyCard(db, hobby, key, { context = 'today', onOpen = null } =
     body.appendChild(h('div', { class: 'row top', style: { gap: '10px' } },
       checkButton({ checked: done, onToggle: () => toggleCheck(hobby.id, key) }),
       h('div', { class: 'grow stack', style: { gap: '7px' } }, measurementRows(db, hobby, key))));
-    const sessions = sessionCount(db, hobby, key);
+    const sessions = sessionsControl(db, hobby, key);
     if (sessions) body.appendChild(sessions);
   } else if (hobby.type === TYPES.OCCASIONAL) {
     body.appendChild(h('div', { class: 'occasional-cta' },
       h('span', { class: 'occasional-state', text: done ? 'Logged today' : 'Log when it happens' }),
-      h('button', {
-        class: `btn ${done ? 'btn-outline' : 'btn-ghost'} btn-sm`,
-        text: done ? 'Logged · undo' : 'Log today',
-        onclick: () => (done ? unlogSession(hobby.id, key) : logSession(hobby.id, key)),
-      }),
+      hobby.allowMultipleSessions
+        ? sessionsControl(db, hobby, key)
+        : h('button', {
+          class: `btn ${done ? 'btn-outline' : 'btn-ghost'} btn-sm`,
+          text: done ? 'Logged · undo' : 'Log today',
+          onclick: () => (done ? unlogSession(hobby.id, key) : addSession(hobby.id, key)),
+        }),
     ));
   } else {
     body.appendChild(h('div', { class: 'row', style: { gap: '10px' } },
       hobby.allowMultipleSessions
-        ? h('span', { class: 'small muted', text: `${sessionLogs(db, hobby.id, key).filter((l) => l.done).length} logged today` })
+        ? h('span', { class: 'small muted', text: done ? 'Logged today' : 'No session logged yet' })
         : checkButton({ checked: done, onToggle: () => toggleCheck(hobby.id, key) }),
       h('span', { class: 'small muted', text: done ? 'Done today' : 'Tap to log' })));
-    const sessions = sessionCount(db, hobby, key);
+    const sessions = sessionsControl(db, hobby, key);
     if (sessions) body.appendChild(sessions);
   }
 

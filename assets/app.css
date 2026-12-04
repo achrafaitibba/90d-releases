@@ -753,3 +753,21 @@ a { color: var(--primary); text-decoration: none; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.001ms !important; transition-duration: 0.001ms !important; }
 }
+
+
+/* ------------------------------------------------------------ CRUD extras */
+
+.rail-nav .rail-item[style] { justify-content: flex-start; }
+.rail-item svg { flex: 0 0 auto; }
+.list-row .reorder { display: flex; flex-direction: column; gap: 2px; }
+.list-row .reorder button { color: var(--text-3); padding: 1px 5px; border-radius: 6px; }
+.list-row .reorder button:hover { color: var(--primary-strong); background: var(--surface-2); }
+.btn-block + .btn-block { margin-top: 8px; }
+.danger-row { display: flex; justify-content: center; padding: 6px 0; }
+.task-row .task-title { font-size: 14px; font-weight: 600; }
+.task-row .plan-edit { padding: 4px; }
+.settings-group .btn-danger { white-space: nowrap; }
+.checkbox-row { display: flex; align-items: center; gap: 10px; padding: 8px 0; }
+.checkbox-row input[type='checkbox'] { width: 17px; height: 17px; accent-color: var(--primary); }
+
+.icon-emoji { font-size: 18px; line-height: 1; }

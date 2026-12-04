@@ -1,6 +1,9 @@
-// Firebase bootstrap: Google sign-in, reading `users/{uid}/sync/main`, and
-// publishing this browser's snapshot to `users/{uid}/sync/pending_web_<id>`
-// (which the Android main device merges and deletes on its next sync).
+// Firebase bootstrap: Google sign-in and the bidirectional snapshot sync.
+//
+// Sync V2 (docs/SYNC_V2.md): both the web client and the Android app read and
+// write `users/{uid}/sync/main` inside a Firestore transaction using a
+// three-way merge (base, local, remote). Web writes land immediately; the phone
+// pulls them on app open / resume / periodic sync.
 
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-app.js';
 import {
@@ -8,28 +11,16 @@ import {
   getRedirectResult, signOut, setPersistence, browserLocalPersistence,
 } from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-auth.js';
 import {
-  getFirestore, doc, onSnapshot, setDoc, getDoc,
+  getFirestore, doc, onSnapshot, getDoc, runTransaction,
 } from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-firestore.js';
 
-import { firebaseConfig, PENDING_DOC_PREFIX } from './config.js';
+import { firebaseConfig } from './config.js';
+import { canon, EMPTY_WIRE, mergeThreeWay, sameSnapshot, snapshotBytes } from './snapshot.js';
 
 let app = null;
 let auth = null;
 let firestore = null;
 let unsubMain = null;
-let unsubPending = null;
-
-function deviceId() {
-  const key = '90d.deviceId';
-  let id = localStorage.getItem(key);
-  if (!id) {
-    id = Array.from(crypto.getRandomValues(new Uint8Array(6)))
-      .map((b) => b.toString(16).padStart(2, '0'))
-      .join('');
-    localStorage.setItem(key, id);
-  }
-  return id;
-}
 
 export function initFirebase() {
   app = initializeApp(firebaseConfig);
@@ -85,19 +76,12 @@ export async function signOutUser() {
   await signOut(auth);
 }
 
-/**
- * Watch auth + Firestore. Callbacks: onUser(user|null), onSnapshot(data|null),
- * onPending(exists), onError(message).
- */
-export function watch({ onUser, onSnapshotData, onPending, onError }) {
+export function watch({ onUser, onSnapshotData, onError }) {
   onAuthStateChanged(auth, (user) => {
     if (unsubMain) { unsubMain(); unsubMain = null; }
-    if (unsubPending) { unsubPending(); unsubPending = null; }
     onUser(user);
     if (!user) return;
     const mainRef = doc(firestore, 'users', user.uid, 'sync', 'main');
-    const pendingRef = doc(firestore, 'users', user.uid, 'sync', `${PENDING_DOC_PREFIX}${deviceId()}`);
-
     unsubMain = onSnapshot(mainRef, (snap) => {
       onSnapshotData(snap.exists() ? (snap.data() || null) : null);
     }, (err) => {
@@ -105,27 +89,38 @@ export function watch({ onUser, onSnapshotData, onPending, onError }) {
         ? 'Firestore denied access to your data. Check that Firestore rules allow users/{uid}/sync/{doc} for the signed-in user.'
         : `Could not read synced data: ${err?.message || err}`);
     });
-
-    unsubPending = onSnapshot(pendingRef, (snap) => {
-      onPending(snap.exists());
-    }, () => {});
   });
 }
 
-/** Publish the full snapshot as this device's pending doc (phone merges it). */
-export async function publishPending(uid, snapshot) {
-  const ref = doc(firestore, 'users', uid, 'sync', `${PENDING_DOC_PREFIX}${deviceId()}`);
-  await setDoc(ref, snapshot);
+function sameData(a, b) {
+  const strip = (snap) => (snap ? { ...snap, updatedAt: 0, isMain: false } : {});
+  return canon(strip(a)) === canon(strip(b));
 }
 
-/** Read this browser's own pending edits (after a reload). */
-export async function readPending(uid) {
-  const snap = await getDoc(doc(firestore, 'users', uid, 'sync', `${PENDING_DOC_PREFIX}${deviceId()}`));
-  return snap.exists() ? (snap.data() || null) : null;
+/**
+ * Transactional three-way merge + write. Returns the snapshot that ended up in
+ * Firestore; the caller adopts it as its new local copy and base.
+ */
+export async function mergeWrite(uid, base, local) {
+  const ref = doc(firestore, 'users', uid, 'sync', 'main');
+  return runTransaction(firestore, async (tx) => {
+    const snap = await tx.get(ref);
+    const remote = snap.exists() ? (snap.data() || EMPTY_WIRE) : EMPTY_WIRE;
+    const merged = mergeThreeWay(base || remote, local, remote, false);
+    const next = { ...merged, updatedAt: Date.now(), isMain: false };
+    const bytes = snapshotBytes(next);
+    if (bytes > 900 * 1024) {
+      throw new Error(`Snapshot is ~${Math.round(bytes / 1024)} KB, close to Firestore's 1 MiB document limit. Prune old logs or move to per-record documents.`);
+    }
+    if (!snap.exists() || !sameData(next, remote)) tx.set(ref, next);
+    return next;
+  });
 }
 
-/** One-off read of the main snapshot (used on first load before the listener). */
+/** One-off read of the main snapshot (manual refresh). */
 export async function readMain(uid) {
   const snap = await getDoc(doc(firestore, 'users', uid, 'sync', 'main'));
   return snap.exists() ? (snap.data() || null) : null;
 }
+
+export { sameSnapshot };

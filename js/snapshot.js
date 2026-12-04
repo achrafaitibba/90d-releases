@@ -1,12 +1,10 @@
-// Snapshot format <-> in-memory database, plus merge rules.
+// Snapshot format <-> in-memory database, plus the three-way merge used by both
+// the web client and the Android app (see docs/SYNC_V2.md).
 //
-// The Firestore document this mirrors is written by the Android app's
-// FirestoreSyncManager.buildSnapshot(); field names and value conventions are
-// kept identical so the phone can parse web-authored snapshots without changes.
+// The Firestore document mirrors FirestoreSyncManager.buildSnapshot()/parse
+// helpers on Android; field names and value conventions stay identical.
 
 import { SNAPSHOT_SCHEMA } from './config.js';
-import { isoDow, todayKey } from './dates.js';
-import { TYPES, REPEAT } from './logic.js';
 
 const DAY_CSV = ['MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY', 'SUNDAY'];
 
@@ -19,6 +17,8 @@ const nullableMinutes = (v) => {
   const n = num(v, -1);
   return n >= 0 ? n : null;
 };
+
+// ------------------------------------------------------------------- database
 
 export function emptyDb() {
   return {
@@ -57,6 +57,8 @@ export function reindex(db) {
   return db;
 }
 
+// ---------------------------------------------------------------------- parse
+
 function parseHobby(raw) {
   if (!raw) return null;
   const days = String(raw.days || '')
@@ -75,11 +77,11 @@ function parseHobby(raw) {
     name: raw.name || '',
     icon: raw.icon || '',
     colorHex: raw.color || '#16A34A',
-    type: raw.type || TYPES.CHECK_IN,
+    type: raw.type || 'CHECK_IN',
     measurements,
     days,
     specificDates: String(raw.specificDates || '').split(',').filter(Boolean),
-    specificRepeat: REPEAT[raw.specificDatesRepeat] ? raw.specificDatesRepeat : 'OFF',
+    specificRepeat: raw.specificDatesRepeat || 'OFF',
     reminderMinutes: nullableMinutes(raw.reminderMinutes),
     endTimeMinutes: nullableMinutes(raw.endTimeMinutes),
     preReminderMinutes: num(raw.preReminderMinutes, 10),
@@ -184,63 +186,7 @@ export function parseSnapshot(data) {
   return reindex(db);
 }
 
-/**
- * Merge a newer remote snapshot into the local database.
- *
- * - Structure (hobbies, subtasks, todos, task library, selections, overrides)
- *   is owned by the phone: remote always wins.
- * - Logs, day reviews and hobby comments are last-write-wins by their edit
- *   timestamp so edits made on this browser survive until the phone merges them.
- * - When the remote snapshot is newer than our last publish and nothing is
- *   pending, remote becomes authoritative (this is what removes the local copy
- *   of a session once the phone has merged it and assigned it a canonical id).
- */
-export function mergeRemote(db, remoteData, { authoritative = false } = {}) {
-  const remote = parseSnapshot(remoteData);
-  const remoteUpdatedAt = remote.updatedAt;
-  const out = emptyDb();
-  out.updatedAt = Math.max(remoteUpdatedAt, db.updatedAt);
-  out.challengeStart = remote.challengeStart || db.challengeStart;
-  out.challengeStartUpdatedAt = Math.max(remote.challengeStartUpdatedAt, db.challengeStartUpdatedAt);
-  out.hobbies = remote.hobbies;
-  out.subtasks = remote.subtasks;
-  out.todos = remote.todos;
-  out.libraryTasks = remote.libraryTasks;
-  out.selections = remote.selections;
-  out.overrides = remote.overrides;
-
-  const localLogById = new Map(db.logs.map((l) => [l.id, l]));
-  const remoteLogIds = new Set(remote.logs.map((l) => l.id));
-  const logs = [];
-  for (const r of remote.logs) {
-    const l = localLogById.get(r.id);
-    logs.push(l && l.loggedAt > r.loggedAt ? l : r);
-  }
-  for (const l of db.logs) {
-    if (remoteLogIds.has(l.id)) continue;
-    // A local-only log survives only if it was created after this snapshot
-    // (still waiting to be merged). Once the phone has merged it, the merged
-    // copy comes back under a canonical id and the local copy expires.
-    if (l.loggedAt > remoteUpdatedAt) logs.push(l);
-  }
-  out.logs = logs;
-
-  for (const [key, r] of remote.reviews) {
-    const l = db.reviews.get(key);
-    out.reviews.set(key, l && l.updatedAt > r.updatedAt ? l : r);
-  }
-  for (const [key, l] of db.reviews) {
-    if (!remote.reviews.has(key) && l.updatedAt > remoteUpdatedAt) out.reviews.set(key, l);
-  }
-  for (const [key, r] of remote.comments) {
-    const l = db.comments.get(key);
-    out.comments.set(key, l && l.updatedAt > r.updatedAt ? l : r);
-  }
-  for (const [key, l] of db.comments) {
-    if (!remote.comments.has(key) && l.updatedAt > remoteUpdatedAt) out.comments.set(key, l);
-  }
-  return reindex(out);
-}
+// ------------------------------------------------------------------- serialize
 
 export function logToWire(l) {
   return {
@@ -269,113 +215,246 @@ export function commentToWire(c) {
   return { hobbyId: c.hobbyId, date: c.date, comment: c.comment, updatedAt: c.updatedAt };
 }
 
-/**
- * Delta snapshot for `sync/pending_web_*`: only the records this browser
- * edited. Structure arrays stay empty so a phone-side deletion can never be
- * resurrected by a stale web copy, and the phone's identity remap resolves the
- * hobby/subtask ids because they are the main snapshot's canonical ids.
- */
-export function pendingSnapshot(pendingEdits, now = Date.now()) {
+export function hobbyToWire(h) {
   return {
-    schemaVersion: SNAPSHOT_SCHEMA,
-    updatedAt: now,
-    isMain: false,
-    challengeStart: '',
-    challengeStartUpdatedAt: 0,
-    hobbies: [],
-    subtasks: [],
-    logs: [...pendingEdits.logs.values()].map(logToWire),
-    reviews: [...pendingEdits.reviews.values()].map(reviewToWire),
-    comments: [...pendingEdits.comments.values()].map(commentToWire),
-    todos: [],
-    libraryTasks: [],
-    commonTaskSelections: [],
-    dayOverrides: [],
+    id: h.id,
+    name: h.name,
+    icon: h.icon,
+    color: h.colorHex,
+    type: h.type,
+    measurements: h.measurements.map((m) => ({
+      unit: m.unit,
+      customUnit: m.customUnit || '',
+      target: m.target == null ? -1.0 : m.target,
+    })),
+    days: [...h.days].sort((a, b) => a - b).map((d) => DAY_CSV[d - 1]).join(','),
+    specificDates: [...h.specificDates].sort().join(','),
+    specificDatesRepeat: h.specificRepeat,
+    reminderMinutes: h.reminderMinutes == null ? -1 : h.reminderMinutes,
+    endTimeMinutes: h.endTimeMinutes == null ? -1 : h.endTimeMinutes,
+    preReminderMinutes: h.preReminderMinutes,
+    sortOrder: h.sortOrder,
+    createdAt: h.createdAt,
+    allowMultipleSessions: h.allowMultipleSessions,
+    alsoOccasional: h.alsoOccasional,
+    showCalendarStreak: h.showCalendarStreak,
+    showChallengeStreak: h.showChallengeStreak,
+    showCounter: h.showCounter,
   };
 }
 
-/** Serialise the in-memory database to the Firestore snapshot shape. */
-export function serializeSnapshot(db, { isMain = false, now = Date.now() } = {}) {
-  const reviews = [...db.reviews.values()].sort((a, b) => (a.date < b.date ? -1 : 1));
-  const comments = [...db.comments.values()];
+export function todoToWire(t) {
+  return {
+    id: t.id,
+    date: t.date,
+    title: t.title,
+    hobbyId: t.hobbyId == null ? -1 : t.hobbyId,
+    timeMinutes: t.timeMinutes == null ? -1 : t.timeMinutes,
+    endTimeMinutes: t.endTimeMinutes == null ? -1 : t.endTimeMinutes,
+    preReminderMinutes: t.preReminderMinutes,
+    done: t.done,
+  };
+}
+
+export function libraryTaskToWire(t) {
+  return {
+    id: t.id,
+    title: t.title,
+    timeMinutes: t.timeMinutes == null ? -1 : t.timeMinutes,
+    endTimeMinutes: t.endTimeMinutes == null ? -1 : t.endTimeMinutes,
+    preReminderMinutes: t.preReminderMinutes,
+    details: t.details,
+    createdAt: t.createdAt,
+  };
+}
+
+export function selectionToWire(s) {
+  return { hobbyId: s.hobbyId, date: s.date, subtaskId: s.subtaskId };
+}
+
+export function overrideToWire(o) {
+  return {
+    hobbyId: o.hobbyId,
+    date: o.date,
+    startMinutes: o.startMinutes == null ? -1 : o.startMinutes,
+    endTimeMinutes: o.endTimeMinutes == null ? -1 : o.endTimeMinutes,
+    preReminderMinutes: o.preReminderMinutes,
+  };
+}
+
+export function serializeSnapshot(db) {
   const selections = [];
   for (const [key, set] of db.selections) {
     const [hobbyId, date] = key.split('|');
     for (const subtaskId of set) selections.push({ hobbyId: Number(hobbyId), date, subtaskId });
   }
-  const overrides = [...db.overrides.values()];
   return {
     schemaVersion: SNAPSHOT_SCHEMA,
-    updatedAt: now,
-    isMain,
+    updatedAt: Date.now(),
+    isMain: false,
     challengeStart: db.challengeStart || '',
     challengeStartUpdatedAt: db.challengeStartUpdatedAt || 0,
-    hobbies: db.hobbies.map((h) => ({
-      id: h.id,
-      name: h.name,
-      icon: h.icon,
-      color: h.colorHex,
-      type: h.type,
-      measurements: h.measurements.map((m) => ({
-        unit: m.unit,
-        customUnit: m.customUnit || '',
-        target: m.target == null ? -1.0 : m.target,
-      })),
-      days: [...h.days].sort((a, b) => a - b).map((d) => DAY_CSV[d - 1]).join(','),
-      specificDates: [...h.specificDates].sort().join(','),
-      specificDatesRepeat: h.specificRepeat,
-      reminderMinutes: h.reminderMinutes == null ? -1 : h.reminderMinutes,
-      endTimeMinutes: h.endTimeMinutes == null ? -1 : h.endTimeMinutes,
-      preReminderMinutes: h.preReminderMinutes,
-      sortOrder: h.sortOrder,
-      createdAt: h.createdAt,
-      allowMultipleSessions: h.allowMultipleSessions,
-      alsoOccasional: h.alsoOccasional,
-      showCalendarStreak: h.showCalendarStreak,
-      showChallengeStreak: h.showChallengeStreak,
-      showCounter: h.showCounter,
-    })),
+    hobbies: db.hobbies.map(hobbyToWire),
     subtasks: db.subtasks.map((s) => ({ id: s.id, hobbyId: s.hobbyId, name: s.name, position: s.position })),
     logs: db.logs.map(logToWire),
-    reviews: reviews.map(reviewToWire),
-    todos: db.todos.map((t) => ({
-      id: t.id,
-      date: t.date,
-      title: t.title,
-      hobbyId: t.hobbyId == null ? -1 : t.hobbyId,
-      timeMinutes: t.timeMinutes == null ? -1 : t.timeMinutes,
-      endTimeMinutes: t.endTimeMinutes == null ? -1 : t.endTimeMinutes,
-      preReminderMinutes: t.preReminderMinutes,
-      done: t.done,
-    })),
-    comments: comments.map(commentToWire),
-    libraryTasks: db.libraryTasks.map((t) => ({
-      id: t.id,
-      title: t.title,
-      timeMinutes: t.timeMinutes == null ? -1 : t.timeMinutes,
-      endTimeMinutes: t.endTimeMinutes == null ? -1 : t.endTimeMinutes,
-      preReminderMinutes: t.preReminderMinutes,
-      details: t.details,
-      createdAt: t.createdAt,
-    })),
+    reviews: [...db.reviews.values()].map(reviewToWire),
+    todos: db.todos.map(todoToWire),
+    comments: [...db.comments.values()].map(commentToWire),
+    libraryTasks: db.libraryTasks.map(libraryTaskToWire),
     commonTaskSelections: selections,
-    dayOverrides: overrides.map((o) => ({
-      hobbyId: o.hobbyId,
-      date: o.date,
-      startMinutes: o.startMinutes == null ? -1 : o.startMinutes,
-      endTimeMinutes: o.endTimeMinutes == null ? -1 : o.endTimeMinutes,
-      preReminderMinutes: o.preReminderMinutes,
-    })),
+    dayOverrides: [...db.overrides.values()].map(overrideToWire),
   };
 }
 
-/** Size guard: Firestore documents are capped at 1 MiB. */
+// -------------------------------------------------------------- three-way merge
+
+export const EMPTY_WIRE = Object.freeze({
+  schemaVersion: SNAPSHOT_SCHEMA,
+  updatedAt: 0,
+  isMain: false,
+  challengeStart: '',
+  challengeStartUpdatedAt: 0,
+  hobbies: [],
+  subtasks: [],
+  logs: [],
+  reviews: [],
+  todos: [],
+  comments: [],
+  libraryTasks: [],
+  commonTaskSelections: [],
+  dayOverrides: [],
+});
+
+/** Canonical JSON (sorted keys) so deep equality is independent of field order. */
+export function canon(value) {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value ?? null);
+  if (Array.isArray(value)) return `[${value.map(canon).join(',')}]`;
+  const keys = Object.keys(value).sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${canon(value[k])}`).join(',')}}`;
+}
+
+const same = (a, b) => canon(a) === canon(b);
+
+// Entity identity + optional edit timestamp used to resolve both-changed cases.
+const COLLECTIONS = [
+  { name: 'hobbies', key: (r) => String(r.id) },
+  { name: 'subtasks', key: (r) => String(r.id) },
+  { name: 'logs', key: (r) => String(r.id), ts: (r) => Number(r.loggedAt) || 0 },
+  { name: 'reviews', key: (r) => String(r.date), ts: (r) => Number(r.updatedAt) || 0 },
+  { name: 'todos', key: (r) => String(r.id) },
+  { name: 'comments', key: (r) => `${r.hobbyId}|${r.date}`, ts: (r) => Number(r.updatedAt) || 0 },
+  { name: 'libraryTasks', key: (r) => String(r.id) },
+  { name: 'commonTaskSelections', key: (r) => `${r.hobbyId}|${r.date}|${r.subtaskId}` },
+  { name: 'dayOverrides', key: (r) => `${r.hobbyId}|${r.date}` },
+];
+
+function mapFor(collection, list) {
+  const map = new Map();
+  for (const record of list || []) map.set(collection.key(record), record);
+  return map;
+}
+
+function COLLECTIONS_KEY_FOR() {
+  throw new Error('unused');
+}
+
+function mergeRecords(base, local, remote, preferLocal, timestampOf) {
+  const keys = new Set([...base.keys(), ...local.keys(), ...remote.keys()]);
+  const out = [];
+  for (const key of keys) {
+    const b = base.get(key);
+    const l = local.get(key);
+    const r = remote.get(key);
+    if (same(l, r)) {
+      if (l !== undefined) out.push(l);
+      continue;
+    }
+    if (same(r, b)) {
+      if (l !== undefined) out.push(l); // local edit or deletion
+      continue;
+    }
+    if (same(l, b)) {
+      if (r !== undefined) out.push(r); // remote edit or deletion
+      continue;
+    }
+    // Both changed: records with an edit timestamp use last-write-wins.
+    if (timestampOf && l !== undefined && r !== undefined) {
+      const lt = timestampOf(l);
+      const rt = timestampOf(r);
+      if (lt !== rt) {
+        out.push(lt > rt ? l : r);
+        continue;
+      }
+    }
+    const winner = preferLocal ? l : r;
+    if (winner !== undefined) out.push(winner);
+  }
+  return out;
+}
+
+/**
+ * Merge three wire snapshots. `base` is the last snapshot both sides agreed on;
+ * absent values mean deleted. See docs/SYNC_V2.md for the full rules.
+ */
+export function mergeThreeWay(baseWire, localWire, remoteWire, preferLocal) {
+  const base = baseWire || EMPTY_WIRE;
+  const local = localWire || EMPTY_WIRE;
+  const remote = remoteWire || EMPTY_WIRE;
+  const out = {
+    schemaVersion: SNAPSHOT_SCHEMA,
+    updatedAt: Math.max(Number(base.updatedAt) || 0, Number(local.updatedAt) || 0, Number(remote.updatedAt) || 0),
+    isMain: false,
+    challengeStart: '',
+    challengeStartUpdatedAt: 0,
+  };
+
+  // challengeStart: newest challengeStartUpdatedAt wins; tie → preferLocal.
+  const startParts = [
+    { value: base.challengeStart || '', at: Number(base.challengeStartUpdatedAt) || 0 },
+    { value: local.challengeStart || '', at: Number(local.challengeStartUpdatedAt) || 0 },
+    { value: remote.challengeStart || '', at: Number(remote.challengeStartUpdatedAt) || 0 },
+  ];
+  const localChanged = !same(startParts[1], startParts[0]);
+  const remoteChanged = !same(startParts[2], startParts[0]);
+  let startPick;
+  if (!localChanged) startPick = startParts[2];
+  else if (!remoteChanged) startPick = startParts[1];
+  else startPick = startParts[1].at > startParts[2].at
+    ? startParts[1]
+    : startParts[1].at < startParts[2].at
+      ? startParts[2]
+      : (preferLocal ? startParts[1] : startParts[2]);
+  out.challengeStart = startPick.value;
+  out.challengeStartUpdatedAt = startPick.at;
+
+  for (const collection of COLLECTIONS) {
+    const merged = mergeRecords(
+      mapFor(collection, base[collection.name]),
+      mapFor(collection, local[collection.name]),
+      mapFor(collection, remote[collection.name]),
+      preferLocal,
+      collection.ts,
+    );
+    if (collection.name === 'hobbies') {
+      merged.sort((a, b) => (Number(a.sortOrder) || 0) - (Number(b.sortOrder) || 0) || (Number(a.id) || 0) - (Number(b.id) || 0));
+    } else {
+      merged.sort((a, b) => {
+        const ka = collection.key(a);
+        const kb = collection.key(b);
+        return ka < kb ? -1 : ka > kb ? 1 : 0;
+      });
+    }
+    out[collection.name] = merged;
+  }
+  return out;
+}
+
+/** True when two wire snapshots carry the same data (ignoring updatedAt/isMain). */
+export function sameSnapshot(a, b) {
+  if (!a || !b) return a === b;
+  return canon(a) === canon(b);
+}
+
 export function snapshotBytes(snapshot) {
   return new Blob([JSON.stringify(snapshot)]).size;
 }
-
-export function demoDb(snapshotData) {
-  return parseSnapshot(snapshotData);
-}
-
-export { todayKey, isoDow };

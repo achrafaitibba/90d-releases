@@ -4,7 +4,8 @@ import { h, requestRender } from '../dom.js';
 import { icon } from '../icons.js';
 import { TYPES, TYPE_LABELS, scheduleLine, subtasksOf } from '../logic.js';
 import { emojiTile, header, typeBadge } from '../components.js';
-import { store } from '../store.js';
+import { reorderHobbies, store } from '../store.js';
+import { openLibraryEditor } from '../screens/task-editor.js';
 import { navigate } from '../router.js';
 
 let query = '';
@@ -30,7 +31,7 @@ function rowSubtitle(db, hobby) {
   return line;
 }
 
-function hobbyRow(db, hobby) {
+function hobbyRow(db, hobby, { reorder = false } = {}) {
   return h('button', {
     class: 'list-row',
     onclick: () => navigate(`/hobby/${hobby.id}`),
@@ -40,7 +41,35 @@ function hobbyRow(db, hobby) {
     h('span', { class: 'list-row-title', text: hobby.name }),
     h('span', { class: 'list-row-sub', text: rowSubtitle(db, hobby) })),
   typeBadge(hobby.type),
-  h('span', { style: { color: 'var(--text-3)', display: 'inline-flex' }, html: icon('chevronRight', 17).outerHTML }),
+  reorder
+    ? h('span', { class: 'reorder' },
+      h('button', {
+        'aria-label': 'Move up',
+        onclick: (e) => {
+          e.stopPropagation();
+          const ids = db.hobbies.map((x) => x.id);
+          const i = ids.indexOf(hobby.id);
+          if (i > 0) {
+            [ids[i - 1], ids[i]] = [ids[i], ids[i - 1]];
+            reorderHobbies(ids);
+          }
+        },
+        html: icon('chevronUp', 15).outerHTML,
+      }),
+      h('button', {
+        'aria-label': 'Move down',
+        onclick: (e) => {
+          e.stopPropagation();
+          const ids = db.hobbies.map((x) => x.id);
+          const i = ids.indexOf(hobby.id);
+          if (i >= 0 && i < ids.length - 1) {
+            [ids[i + 1], ids[i]] = [ids[i], ids[i + 1]];
+            reorderHobbies(ids);
+          }
+        },
+        html: icon('chevronDown', 15).outerHTML,
+      }))
+    : h('span', { style: { color: 'var(--text-3)', display: 'inline-flex' }, html: icon('chevronRight', 17).outerHTML }),
   );
 }
 
@@ -62,9 +91,20 @@ function libraryCard(db) {
             h('div', { class: 'grow' },
               h('div', { style: { fontWeight: '600', fontSize: '14px' }, text: task.title }),
               task.timeMinutes != null ? h('div', { class: 'small muted', text: `${String(Math.floor(task.timeMinutes / 60)).padStart(2, '0')}:${String(task.timeMinutes % 60).padStart(2, '0')}` }) : null,
-              task.details ? h('div', { class: 'small', style: { color: 'var(--text-3)', marginTop: '2px' }, text: task.details }) : null))))
+              task.details ? h('div', { class: 'small', style: { color: 'var(--text-3)', marginTop: '2px' }, text: task.details }) : null),
+            h('button', {
+              class: 'plan-edit',
+              'aria-label': 'Edit saved task',
+              onclick: () => openLibraryEditor({ task }),
+              html: icon('pencil', 15).outerHTML,
+            }))))
           : h('div', { class: 'empty', text: 'No saved tasks yet.' }),
-        h('div', { class: 'small muted', text: 'Add and edit saved tasks in the Android app.' }))
+        h('button', {
+          class: 'btn btn-ghost btn-sm',
+          style: { alignSelf: 'center', marginTop: '4px' },
+          text: '+ Save task',
+          onclick: () => openLibraryEditor({}),
+        }))
       : null,
   );
 }
@@ -99,10 +139,12 @@ export function hobbiesScreen() {
     onclick: () => { filter = value; requestRender(); },
   })));
 
+  const canReorder = !q && filter === 'ALL';
   const node = h('div', null,
     header({
       eyebrow: `${db.hobbies.length} hobbies`,
       title: 'Hobbies',
+      right: [h('button', { class: 'btn btn-primary btn-sm', text: '+ New hobby', onclick: () => navigate('/new-hobby') })],
     }),
     libraryCard(db),
     h('div', { style: { height: '14px' } }),
@@ -114,8 +156,8 @@ export function hobbiesScreen() {
     h('div', { style: { height: '6px' } }),
     filtered.length
       ? h('div', null,
-        scheduled.length ? h('div', null, h('div', { class: 'group-label', text: 'Scheduled' }), h('div', { class: 'list-card card flush' }, scheduled.map((hobby) => hobbyRow(db, hobby)))) : null,
-        occasional.length ? h('div', null, h('div', { class: 'group-label', text: 'Occasional' }), h('div', { class: 'list-card card flush' }, occasional.map((hobby) => hobbyRow(db, hobby)))) : null,
+        scheduled.length ? h('div', null, h('div', { class: 'group-label', text: 'Scheduled' }), h('div', { class: 'list-card card flush' }, scheduled.map((hobby) => hobbyRow(db, hobby, { reorder: canReorder })))) : null,
+        occasional.length ? h('div', null, h('div', { class: 'group-label', text: 'Occasional' }), h('div', { class: 'list-card card flush' }, occasional.map((hobby) => hobbyRow(db, hobby, { reorder: canReorder })))) : null,
       )
       : h('div', { class: 'card' }, h('div', { class: 'empty', text: 'No hobbies match.' })),
     h('div', { style: { height: '12px' } }),

@@ -1,14 +1,14 @@
 // Hobby detail: stats, weekly bars, quick logging and history.
 
-import { h } from '../dom.js';
-import { todayKey, shortDateLabel, addDays } from '../dates.js';
+import { h, dialog } from '../dom.js';
+import { todayKey, shortDateLabel } from '../dates.js';
 import {
   TYPES, amountText, amountsLine, doneSubtaskIds, hobbyStats, isDone, recentFractions,
   recentLabels, scheduleLine, subtasksOf, targetStatus, unitLabel,
 } from '../logic.js';
 import { emojiTile, header, hobbyCard } from '../components.js';
-import { store } from '../store.js';
-import { goBack } from '../router.js';
+import { deleteHobby, store } from '../store.js';
+import { goBack, navigate } from '../router.js';
 
 function statCard(value, label) {
   return h('div', { class: 'stat-card' }, h('div', { class: 'stat-value', text: String(value) }), h('div', { class: 'stat-label', text: label }));
@@ -96,7 +96,10 @@ export function detailScreen(id) {
       title: hobby.name,
       sub: scheduleLine(hobby),
       back: () => goBack('/hobbies'),
-      right: [emojiTile(hobby, 44)],
+      right: [
+        h('button', { class: 'btn btn-ghost btn-sm', text: 'Edit', onclick: () => navigate(`/hobby/${hobby.id}/edit`) }),
+        emojiTile(hobby, 44),
+      ],
     }),
     h('div', { class: 'stat-grid' },
       statCard(stats.dayStreak, 'day streak'),
@@ -116,6 +119,26 @@ export function detailScreen(id) {
           h('span', { class: `badge ${row.badge[1]}`, text: row.badge[0] }))))
         : h('div', { class: 'empty', text: 'No entries yet.' }),
     ),
+    h('div', { style: { height: '6px' } }),
+    h('button', {
+      class: 'btn btn-danger btn-block',
+      text: 'Delete hobby',
+      onclick: () => dialog({
+        title: `Delete ${hobby.name}?`,
+        body: 'This removes the hobby and its history from every device.',
+        actions: [
+          { label: 'Cancel', kind: 'ghost' },
+          {
+            label: 'Delete',
+            kind: 'danger',
+            onClick: () => {
+              deleteHobby(hobby.id);
+              navigate('/hobbies');
+            },
+          },
+        ],
+      }),
+    }),
     h('div', { style: { height: '12px' } }),
   );
   return { node, wide: false };

@@ -1,4 +1,6 @@
-// Settings: account, sync, appearance, challenge, data export and web info.
+// Settings: account, cloud sync, appearance, challenge, data management, about.
+// Mirrors the Android Settings screen minus device-only rows (alarms, sound,
+// volume, updates, main-device flag which no longer exists).
 
 import { h, dialog, toast } from '../dom.js';
 import { icon } from '../icons.js';
@@ -6,19 +8,10 @@ import { dateTimeLabel, relativeTime, challengeDayNumber, todayKey } from '../da
 import { globalDayStreak } from '../logic.js';
 import { serializeSnapshot } from '../snapshot.js';
 import { header, syncPillSlot } from '../components.js';
-import { store } from '../store.js';
+import {
+  clearAllData, importSnapshotData, resetTracking, setChallengeStart, store,
+} from '../store.js';
 import { setThemeMode, themeMode } from '../theme.js';
-
-function switchEl({ checked, onToggle, disabled = false, label = '' }) {
-  return h('button', {
-    class: `switch ${checked ? 'on' : ''}`,
-    role: 'switch',
-    'aria-checked': checked ? 'true' : 'false',
-    'aria-label': label,
-    'aria-disabled': disabled ? 'true' : null,
-    onclick: disabled ? null : onToggle,
-  });
-}
 
 function settingRow({ title, sub, control, emoji }) {
   return h('div', { class: 'setting-row' },
@@ -33,6 +26,17 @@ function group(rows) {
   return h('div', { class: 'settings-group' }, rows);
 }
 
+function confirm({ title, body, label, danger = true, onConfirm }) {
+  dialog({
+    title,
+    body,
+    actions: [
+      { label: 'Cancel', kind: 'ghost' },
+      { label, kind: danger ? 'danger' : 'primary', onClick: onConfirm },
+    ],
+  });
+}
+
 function download(name, text) {
   const blob = new Blob([text], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
@@ -43,6 +47,19 @@ function download(name, text) {
   setTimeout(() => URL.revokeObjectURL(url), 4000);
 }
 
+// ------------------------------------------------------------------- account
+
+function confirmSignOut() {
+  dialog({
+    title: 'Sign out?',
+    body: 'Your data stays in the cloud. You will need to sign in with Google again to view it.',
+    actions: [
+      { label: 'Cancel', kind: 'ghost' },
+      { label: 'Sign out', kind: 'danger', onClick: () => store.signOut() },
+    ],
+  });
+}
+
 function accountGroup() {
   if (store.mode === 'demo') {
     return group([
@@ -50,7 +67,11 @@ function accountGroup() {
         emoji: '🌐',
         title: 'Demo mode',
         sub: 'You are browsing sample data. Sign in with Google to see your real synced data.',
-        control: h('button', { class: 'btn btn-ghost btn-sm', text: 'Sign in', onclick: () => { window.location.href = window.location.pathname; } }),
+        control: h('button', {
+          class: 'btn btn-ghost btn-sm',
+          text: 'Sign in',
+          onclick: () => { window.location.href = window.location.pathname; },
+        }),
       }),
     ]);
   }
@@ -76,29 +97,24 @@ function accountGroup() {
   ]);
 }
 
-function confirmSignOut() {
-  dialog({
-    title: 'Sign out?',
-    body: 'Your data stays in the cloud. You will need to sign in with Google again to view it.',
-    actions: [
-      { label: 'Cancel', kind: 'ghost' },
-      { label: 'Sign out', kind: 'danger', onClick: () => store.signOut() },
-    ],
-  });
+// ---------------------------------------------------------------------- sync
+
+function syncSubtitle() {
+  if (store.mode === 'demo') return 'Demo mode — nothing is saved.';
+  if (!store.online) return 'Offline — edits stay here and sync when you reconnect.';
+  if (store.publishError) return `Last write failed: ${store.publishError}`;
+  if (store.publishing) return 'Writing your changes…';
+  if (store.dirty) return 'Saving your changes…';
+  if (store.lastRemoteAt) return `Last sync ${relativeTime(store.lastRemoteAt)} · ${dateTimeLabel(store.lastRemoteAt)}`;
+  return 'Waiting for the first sync from your phone.';
 }
 
 function syncGroup() {
-  const pending = store.pendingExists;
-  const sub = pending
-    ? 'Saved to the cloud queue. Open the 90d app on your phone and sync — the phone merges it, then the web view updates.'
-    : store.lastRemoteAt
-      ? `Last read ${relativeTime(store.lastRemoteAt)} · ${dateTimeLabel(store.remoteUpdatedAt || store.lastRemoteAt)}`
-      : 'Waiting for the first sync from your phone.';
   return group([
     settingRow({
       emoji: '☁️',
       title: 'Cloud sync',
-      sub,
+      sub: syncSubtitle(),
       control: h('div', { class: 'row', style: { gap: '8px' } }, syncPillSlot(),
         h('button', {
           class: 'btn btn-ghost btn-sm',
@@ -110,6 +126,7 @@ function syncGroup() {
             }
             try {
               await store.refreshRemote();
+              toast('Refreshed from the cloud');
             } catch (err) {
               toast(err?.message || 'Refresh failed', 'error');
             }
@@ -117,12 +134,14 @@ function syncGroup() {
         })),
     }),
     settingRow({
-      emoji: '📱',
-      title: 'Your phone is the source of truth',
-      sub: 'On the phone: Settings → “This is the main device” must be on, so pending web changes get merged.',
+      emoji: '⚡',
+      title: 'Instant, two-way',
+      sub: 'Edits are written to the cloud immediately. The phone pulls them when you open the app, on resume, and every 15 minutes.',
     }),
   ]);
 }
+
+// ------------------------------------------------------------------ appearance
 
 function themeGroup() {
   const mode = themeMode();
@@ -141,6 +160,36 @@ function themeGroup() {
   ]);
 }
 
+// ------------------------------------------------------------------- challenge
+
+function openChallengeDialog() {
+  const current = store.db.challengeStart || '';
+  const input = h('input', { type: 'date', value: current, style: { width: '100%' } });
+  dialog({
+    title: 'Challenge start date',
+    body: h('div', null,
+      h('div', { class: 'field' }, h('label', { text: 'Start date' }), input),
+      h('div', { class: 'help small muted', text: 'Day 1 is the start date. Streaks and the day counter are measured from it.' })),
+    actions: [
+      current ? {
+        label: 'Remove date',
+        kind: 'ghost',
+        onClick: () => { setChallengeStart(null); toast('Challenge start cleared'); },
+      } : null,
+      { label: 'Cancel', kind: 'ghost' },
+      {
+        label: 'Save',
+        kind: 'primary',
+        onClick: () => {
+          if (!input.value) { toast('Pick a date'); return false; }
+          setChallengeStart(input.value);
+          toast('Challenge start updated');
+        },
+      },
+    ].filter(Boolean),
+  });
+}
+
 function challengeGroup() {
   const db = store.db;
   const start = db.challengeStart;
@@ -149,10 +198,45 @@ function challengeGroup() {
     settingRow({
       emoji: '🎯',
       title: 'Challenge start date',
-      sub: start ? `${start} · Day ${day} · 🔥 ${globalDayStreak(db)}-day streak` : 'Not set. Set it in the Android app to start the 90-day challenge.',
-      control: start ? h('span', { class: 'badge badge-primary', text: 'synced' }) : h('span', { class: 'badge badge-neutral', text: 'not set' }),
+      sub: start ? `${start} · Day ${day} of 90 · 🔥 ${globalDayStreak(db)}-day streak` : 'Not set — press Set to start the challenge.',
+      control: h('button', { class: 'btn btn-ghost btn-sm', text: start ? 'Change' : 'Set', onclick: openChallengeDialog }),
     }),
   ]);
+}
+
+// ------------------------------------------------------------------------ data
+
+function exportData() {
+  const snapshot = serializeSnapshot(store.db);
+  download(`90d-backup-${todayKey()}.json`, JSON.stringify(snapshot, null, 2));
+  toast('Backup downloaded');
+}
+
+function importData() {
+  const input = h('input', { type: 'file', accept: 'application/json,.json', style: { display: 'none' } });
+  input.addEventListener('change', async () => {
+    const file = input.files?.[0];
+    input.remove();
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const data = JSON.parse(text);
+      if (!data || !Array.isArray(data.hobbies)) throw new Error('Not a 90d backup file');
+      confirm({
+        title: 'Import this backup?',
+        body: 'Your current cloud data is replaced by the backup contents. This cannot be undone.',
+        label: 'Import',
+        onConfirm: () => {
+          importSnapshotData(data);
+          toast('Backup imported');
+        },
+      });
+    } catch (err) {
+      toast(err.message || 'Could not read the file', 'error');
+    }
+  });
+  document.body.appendChild(input);
+  input.click();
 }
 
 function dataGroup() {
@@ -164,13 +248,42 @@ function dataGroup() {
       emoji: '📤',
       title: 'Export data',
       sub: `${db.hobbies.length} hobbies · ${db.logs.length} logs · ${db.reviews.size} day reviews · ~${Math.max(1, Math.round(bytes / 1024))} KB`,
+      control: h('button', { class: 'btn btn-ghost btn-sm', text: 'Download JSON', onclick: exportData }),
+    }),
+    settingRow({
+      emoji: '📥',
+      title: 'Import data',
+      sub: 'Restore a previous JSON backup (replaces the current data).',
+      control: h('button', { class: 'btn btn-outline btn-sm', text: 'Choose file', onclick: importData }),
+    }),
+    settingRow({
+      emoji: '♻️',
+      title: 'Reset tracking',
+      sub: 'Keep hobbies, clear logs / streaks / ratings / comments.',
       control: h('button', {
-        class: 'btn btn-ghost btn-sm',
-        text: 'Download JSON',
-        onclick: () => {
-          download(`90d-backup-${todayKey()}.json`, JSON.stringify(snapshot, null, 2));
-          toast('Backup downloaded');
-        },
+        class: 'btn btn-outline btn-sm',
+        text: 'Reset',
+        onclick: () => confirm({
+          title: 'Reset tracking?',
+          body: 'This clears all logs, streaks, ratings and comments but keeps your hobbies.',
+          label: 'Reset',
+          onConfirm: () => { resetTracking(); toast('Tracking reset'); },
+        }),
+      }),
+    }),
+    settingRow({
+      emoji: '🗑️',
+      title: 'Clear everything',
+      sub: 'Delete all hobbies and their data. This cannot be undone.',
+      control: h('button', {
+        class: 'btn btn-danger btn-sm',
+        text: 'Clear',
+        onclick: () => confirm({
+          title: 'Delete everything?',
+          body: 'This permanently deletes all hobbies and their history from the cloud and every device.',
+          label: 'Delete all',
+          onConfirm: () => { clearAllData(); toast('All data deleted'); },
+        }),
       }),
     }),
     settingRow({
@@ -179,26 +292,23 @@ function dataGroup() {
       sub: 'Versioned sync snapshots keep every schema change backward compatible.',
       control: h('span', { class: 'badge badge-neutral', text: 'v9' }),
     }),
-    settingRow({
-      emoji: '✏️',
-      title: 'Editing & creating hobbies',
-      sub: 'Hobby definitions are edited in the Android app. From the web you can log check-ins, quantities, subtasks, sessions, ratings and comments.',
-    }),
-    settingRow({
-      emoji: '🔔',
-      title: 'Alarms & notifications',
-      sub: 'Reminders and the pinned summary are phone-only.',
-    }),
   ]);
 }
+
+// ----------------------------------------------------------------------- about
 
 function aboutGroup() {
   return group([
     settingRow({
       emoji: '🌍',
-      title: '90d for the web',
-      sub: 'Companion to the Android app. Offline-first phone, cloud-bridged web.',
+      title: '90d for the web · v2',
+      sub: 'Companion to the Android app. Instant two-way sync through the same Firestore snapshot.',
       control: h('a', { class: 'btn btn-outline btn-sm', href: 'https://github.com/achrafaitibba/90d', target: '_blank', rel: 'noopener', text: 'Source' }),
+    }),
+    settingRow({
+      emoji: '📱',
+      title: 'Phone-only features',
+      sub: 'Alarms, ringtones and notifications stay on the Android app.',
     }),
   ]);
 }
@@ -212,7 +322,7 @@ export function settingsScreen() {
     challengeGroup(),
     dataGroup(),
     aboutGroup(),
-    h('div', { class: 'settings-footer', text: 'Web v2 — same data as your phone. Pending web edits are merged by the Android main device on its next sync.' }),
+    h('div', { class: 'settings-footer', text: 'Web v2 — instant two-way sync. The phone remains the source of truth when a record was edited on both sides while it was offline.' }),
     h('div', { style: { height: '12px' } }),
   );
   return { node, wide: false };

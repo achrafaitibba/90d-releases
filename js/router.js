@@ -46,7 +46,13 @@ function resolve() {
     const m = path.match(r.regex);
     if (m) {
       const params = {};
-      r.keys.forEach((k, i) => { params[k] = decodeURIComponent(m[i + 1]); });
+      r.keys.forEach((k, i) => {
+        try {
+          params[k] = decodeURIComponent(m[i + 1]);
+        } catch {
+          params[k] = m[i + 1]; // malformed %-sequence: keep raw instead of crashing
+        }
+      });
       current = { name: path, params, query, handler: r.handler };
       if (onRouteChange) onRouteChange(current);
       return;

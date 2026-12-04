@@ -453,31 +453,47 @@ export function recentLabels(count = 7) {
 export function dayLogLines(db, key) {
   const lines = [];
   for (const hobby of db.hobbies) {
-    if (hobby.type !== TYPES.OCCASIONAL && !scheduledOn(hobby, key)) continue;
+    const isOccasional = hobby.type === TYPES.OCCASIONAL;
+    if (!isOccasional && !scheduledOn(hobby, key)) continue;
     const logs = (db.logsByDay.get(`${hobby.id}|${key}`) || []).filter((l) => l.done);
     const subs = subtasksOf(db, hobby.id);
     const doneIds = doneSubtaskIds(db, hobby.id, key);
-    let detail = '';
-    let done = false;
-    let sessions = 0;
+    const comment = commentFor(db, hobby.id, key);
+
     if (hobby.type === TYPES.SUBTASKS) {
       if (!subs.length) continue;
-      detail = `${subs.filter((s) => doneIds.has(s.id)).length}/${subs.length}`;
-      done = subs.every((s) => doneIds.has(s.id));
-      lines.push({ hobby, done, detail: '', subDetail: subs.map((s) => `${doneIds.has(s.id) ? '✓' : '✗'} ${s.name}`).join('  '), comment: commentFor(db, hobby.id, key), sessions: 0 });
+      const done = subs.every((s) => doneIds.has(s.id));
+      lines.push({
+        hobby,
+        done,
+        detail: '',
+        subDetail: subs.map((s) => `${doneIds.has(s.id) ? '✓' : '✗'} ${s.name}`).join('  '),
+        comment,
+        sessions: 0,
+      });
       continue;
     }
+
     if (hobby.type === TYPES.COMMON_TASKS) {
-      if (!logs.length) continue;
       const chosen = [...(db.selections.get(`${hobby.id}|${key}`) || [])];
-      detail = chosen.map((id) => (subs.find((s) => s.id === id) || {}).name || '').filter(Boolean).join(', ');
-      done = chosen.length > 0;
-      if (done) lines.push({ hobby, done: true, detail, subDetail: '', comment: commentFor(db, hobby.id, key), sessions: 0 });
+      const names = chosen.map((id) => (subs.find((s) => s.id === id) || {}).name || '').filter(Boolean);
+      lines.push({
+        hobby,
+        done: chosen.some((id) => doneIds.has(id)),
+        detail: names.join(', '),
+        subDetail: '',
+        comment,
+        sessions: 0,
+      });
       continue;
     }
-    if (!logs.length) continue;
-    sessions = logs.length;
-    done = true;
+
+    // Occasional hobbies only appear on days they were logged.
+    if (isOccasional && !logs.length) continue;
+
+    const sessions = logs.length;
+    const done = sessions > 0;
+    let detail = '';
     if (hobby.type === TYPES.QUANTITY) {
       const totals = {};
       for (const l of logs) {
@@ -485,8 +501,15 @@ export function dayLogLines(db, key) {
       }
       detail = amountsLine(totals, hobby.measurements);
     }
-    const prefix = sessions > 1 ? `× ${sessions}` : '';
-    lines.push({ hobby, done, detail, prefix, subDetail: '', comment: commentFor(db, hobby.id, key), sessions });
+    lines.push({
+      hobby,
+      done,
+      detail,
+      subDetail: '',
+      comment,
+      sessions,
+      prefix: sessions > 1 ? `× ${sessions}` : '',
+    });
   }
   return lines;
 }

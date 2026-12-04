@@ -4,24 +4,47 @@ The web companion for the 90d Android app, served at
 **https://90d.achrafaitibba.com** from GitHub Pages.
 
 Same product, same data, same visual identity (identical colour tokens, type
-scale, radii and copy), but laid out for the browser: a left rail instead of the
-bottom bar on wide screens, and a two-column calendar/day view.
+scale, radii and copy). Responsive: left rail on desktop, bottom bar on mobile,
+two-column calendar, PWA/offline shell.
 
-## What it does
+## Features (Android parity)
 
-- **Google sign-in** with the same Firebase account the phone syncs with.
-- **Reads** the phone's last synced snapshot (`users/{uid}/sync/main`).
-- **Logs** check-ins, quantities, subtasks, extra sessions, hobby comments, day
-  ratings, the "day completed" flag and day notes.
-- **Writes back** through the Android app's own sync channel: the browser
-  publishes a full snapshot to `users/{uid}/sync/pending_web_<device-id>`, and
-  the phone's next sync merges it, deletes the pending doc, and republishes
-  `sync/main`. The web view then picks up the merged result live.
-- **Exports** the current snapshot as JSON.
+Everything the phone does except device-only features:
 
-Hobby definitions (name, type, schedule, reminders, subtasks) are edited in the
-Android app. Everything web-authored is timestamped (`loggedAt` / `updatedAt`)
-so the phone's merge is last-write-wins and cannot resurrect stale edits.
+- **Today** — summary, collapsible plan, tomorrow teaser, rating, day-complete
+  flag, all five hobby types with comments and per-day time edits.
+- **Hobbies** — search, type filters, reorder, task library (add/edit/delete),
+  create/edit/delete hobbies (all five types, measurements, schedules, specific
+  dates + repeat, reminders/end time, streak/counter toggles, subtasks).
+- **Hobby detail** — stats, last-7-days bars, logging, history, edit, delete.
+- **Calendar / day editor** — month grid with ratings, day detail, rating +
+  notes, activity lines (completed **and** missed), task editing on any day.
+- **Tomorrow** — next-day plan and tasks.
+- **Settings** — account, instant two-way sync, theme, challenge start
+  (set/change/remove), export/import JSON, reset tracking, clear everything.
+- **Alarms are phone-only**: the web shows today's alarm times read-only.
+
+## Sync V2 — instant and bidirectional
+
+The web and the phone both read and write the same snapshot document
+`users/{uid}/sync/main` through a Firestore **transaction**. Each side keeps the
+last snapshot it agreed on as a `base` and performs a **three-way merge**
+(base, local, remote) per record. The full rule set lives in
+[`../docs/SYNC_V2.md`](../docs/SYNC_V2.md).
+
+- Web edits are written **immediately** — no "waiting for your phone" step.
+- The phone pulls on app launch, on resume, every 15 minutes (WorkManager), and
+  on manual "Sync now"; it also pushes ~2s after local changes.
+- If both sides edited the same record while the phone was offline, the
+  **phone wins** structural conflicts; logs/reviews/comments use their edit
+  timestamps (newer wins). Deletions propagate because the base snapshot
+  remembers what existed.
+- Offline web edits stay in the page and are written when the connection
+  returns (Firestore transactions cannot run offline, so writes are never
+  blindly queued).
+- The whole history is one Firestore document, so it is capped by the 1 MiB
+  document limit (~a few hundred thousand log rows). Migrating to per-record
+  subcollections keeps the same merge rules.
 
 ## Deploy pipeline (free)
 
@@ -29,89 +52,47 @@ so the phone's merge is last-write-wins and cannot resurrect stale edits.
 git push main (web/** changed)
   -> .github/workflows/web.yml
   -> rsync web/ to the `web` branch of the public repo achrafaitibba/90d-releases
-  -> GitHub Pages (source: branch `web`, custom domain 90d.achrafaitibba.com)
+  -> GitHub Pages (branch `web`, custom domain 90d.achrafaitibba.com, HTTPS enforced)
 ```
 
-The source repo stays private; only the built static files are published. This
-is the same pattern as the APK release pipeline (`90d-releases`). GitHub Pages on
-a **private** repo requires a paid plan, which is why the site is published to
-the public releases repo.
+The source repo stays private; only the built static files are published (same
+pattern as the APK release pipeline). GitHub Pages on a **private** repo needs a
+paid plan, which is why the site is mirrored to the public releases repo.
 
 ## Local development
 
 ```bash
 cd web
 python3 -m http.server 8100
-# app:  http://localhost:8100/?demo=1   (demo data, no sign-in)
-# app:  http://localhost:8100/          (real sign-in; localhost is an
-#                                       authorised Firebase domain by default)
+# http://localhost:8100/?demo=1   demo data, no sign-in
+# http://localhost:8100/          real sign-in (localhost is an authorised domain)
 ```
 
-There is no build step: plain ES modules, static CSS, Firebase SDK loaded from
-`gstatic.com`. Serve over HTTP (opening `index.html` from disk blocks ES modules).
+No build step: plain ES modules, static CSS, Firebase SDK from `gstatic.com`.
+Serve over HTTP — opening `index.html` from disk blocks ES modules.
 
-`node .test/snapshot.test.mjs` checks the snapshot wire format and merge rules.
+Checks:
 
-## Firebase setup (one-time)
+```bash
+node .test/snapshot.test.mjs     # wire format + three-way merge rules
+```
 
-1. **Register the web app** — Firebase Console → Project settings → Your apps →
-   Add app → Web (`90d-web`), then copy the `firebaseConfig` object into
-   [`js/config.js`](js/config.js). That config is public by design; access is
-   controlled by Firestore rules.
-2. **Authorise the domain** — Authentication → Settings → Authorized domains →
-   add `90d.achrafaitibba.com` (and keep `localhost`). Without it Google sign-in
-   fails with `auth/unauthorized-domain`.
-3. **Google provider** — Authentication → Sign-in method → Google must be
-   enabled (it already is for the phone).
-4. **Firestore rules** — must allow the signed-in owner:
+## Firebase setup (one-time, already done)
+
+1. Web app registered (`firebaseConfig` in [`js/config.js`](js/config.js) — public
+   by design; access is controlled by Firestore rules).
+2. `90d.achrafaitibba.com` in Authentication → Settings → Authorized domains.
+3. Google sign-in provider enabled.
+4. Firestore rules must allow the signed-in owner, e.g.
    `match /users/{uid}/{document=**} { allow read, write: if request.auth != null && request.auth.uid == uid; }`
 
-## DNS (one-time)
-
-At the `achrafaitibba.com` DNS provider (Cloudflare):
-
-| Type | Name | Target | Proxy |
-|---|---|---|---|
-| CNAME | `90d` | `achrafaitibba.github.io` | **DNS only** (grey cloud) |
-
-Then GitHub issues the HTTPS certificate (Repository → Settings → Pages →
-Enforce HTTPS once the certificate is ready).
-
-## How writes flow
-
-The web never publishes the whole database: it sends a **delta** (only the
-records it edited) so a stale browser tab can never resurrect a hobby, task or
-day override deleted on the phone. The phone resolves hobby/subtask ids through
-an identity remap added to `mergeSnapshot`, then merges record by record.
-
-| Web action | Delta record | Phone behaviour after merge |
-|---|---|---|
-| Toggle check-in / quantity / subtask | `logs[]` (`loggedAt`) | updated in place / inserted |
-| Log occasional session | `logs[]` new row (`loggedAt`) | inserted |
-| Undo a log | `logs[]` `done=false` (`loggedAt`) | updated in place |
-| Hobby comment | `comments[]` (`updatedAt`) | last-write-wins |
-| Day rating / completed / note | `reviews[]` (`updatedAt`) | last-write-wins |
-| Export | — | full snapshot download only |
-
-Pending edits survive a page reload: the browser re-reads its own
-`pending_web_<id>` document and re-queues those records until the phone deletes
-the document during a merged sync.
-
-Requires the Android build with sync schema **v9** (merge upserts, comment
-timestamps, identity remap) and **"This is the main device"** enabled on the
-phone, because the main device is the only one that merges `pending_*`
-snapshots.
-
-Limitations (by design, for now): no creating/editing/deleting hobbies, no task
-library or todo editing, and extra sessions beyond the first are logged on the
-phone (the phone's merge identifies a day's log by hobby+date, so the web only
-updates that row). Alarms and notifications remain phone-only.
+See [`../docs/SECURITY-AUDIT.md`](../docs/SECURITY-AUDIT.md) for the full security
+review and the recommended console hardening (API-key restrictions, rules
+playground test, App Check).
 
 ## Layout notes
 
-- Design tokens are lifted from `mobile/.../ui/theme/Color.kt`; dark is the
-  default theme, exactly like a fresh install of the app (`Settings → Cached
-  theme`), with System / Light / Dark chips in Settings.
-- ≥ 900 px: bottom bar becomes the left rail. Calendar uses a
-  grid + day-detail two-column layout; detail cards keep the phone's width.
-- `?demo=1` renders a full sample dataset for design review without credentials.
+- Colours/type come from `mobile/.../ui/theme/Color.kt`; **dark is the default**
+  like a fresh app install, with System / Light / Dark in Settings.
+- `?demo=1` renders a full sample dataset without credentials.
+- Service worker caches the static shell only; data always comes from Firestore.
