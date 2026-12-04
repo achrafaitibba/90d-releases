@@ -12,7 +12,8 @@ export const store = {
   mode: 'boot', // boot | demo | live | empty | auth | error
   user: null,
   error: null,
-  remoteState: 'none', // none | loading | ready | error
+  remoteState: 'none', // none | loading | ready | empty | error
+  remoteError: null,
   remoteUpdatedAt: 0,
   lastRemoteAt: 0,
   lastPublishAt: 0,
@@ -105,7 +106,7 @@ function schedulePublish() {
   publishTimer = setTimeout(() => {
     publishTimer = null;
     store.publishNow();
-  }, 1200);
+  }, 800);
 }
 
 export function flushPublish() {

@@ -5,7 +5,7 @@ import { DEMO, isFirebaseConfigured } from './config.js';
 import { applyTheme } from './theme.js';
 import { initShell, renderApp } from './shell.js';
 import { startRouter, route, currentRoute } from './router.js';
-import { store } from './store.js';
+import { store, flushPublish } from './store.js';
 import { parseSnapshot } from './snapshot.js';
 import buildDemoSnapshot from './demo.js';
 import {
@@ -86,7 +86,8 @@ function loadDemo() {
 function applyRemote(data) {
   if (!data) {
     store.remoteState = 'empty';
-    store.setRemote({ updatedAt: 0 }, { authoritative: false });
+    store.remoteError = null;
+    store.emit();
     return;
   }
   const remoteUpdatedAt = Number(data.updatedAt) || 0;
@@ -149,7 +150,7 @@ function startLive() {
     },
     onError(message) {
       store.remoteState = 'error';
-      authError = message;
+      store.remoteError = message;
       fatalError = null;
       store.emit();
     },
@@ -168,6 +169,12 @@ function boot() {
   startRouter(() => render());
   window.addEventListener('90d:refresh', render);
   store.subscribe(render);
+
+  // Best effort: queue unsaved edits when the tab is backgrounded or closed.
+  window.addEventListener('pagehide', flushPublish);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') flushPublish();
+  });
 
   if (DEMO) {
     if (!isFirebaseConfigured) fatalError = 'Firebase config is missing.';

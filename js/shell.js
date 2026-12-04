@@ -136,6 +136,11 @@ function appBanner() {
       h('span', { text: '☁️' }),
       h('span', { class: 'grow', text: 'No synced data yet. Open the 90d app on your phone → Settings → Cloud sync → Sync now, then refresh this page.' }));
   }
+  if (store.mode === 'live' && store.remoteState === 'error') {
+    return h('div', { class: 'banner error' },
+      h('span', { text: '⚠️' }),
+      h('span', { class: 'grow', text: store.remoteError || 'Could not read your synced data.' }));
+  }
   if (store.publishError) {
     return h('div', { class: 'banner error' },
       h('span', { text: '⚠️' }),
