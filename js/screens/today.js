@@ -1,8 +1,8 @@
 // Today screen — the home view: summary, plan, tomorrow teaser, rating, hobbies.
 
-import { h, dialog, requestRender } from '../dom.js';
+import { h, dialog, requestRender, toast } from '../dom.js';
 import { icon } from '../icons.js';
-import { fullDateLabel, greeting, todayKey, addDays, minutesToLabel } from '../dates.js';
+import { fullDateLabel, todayKey, addDays, minutesToLabel } from '../dates.js';
 import {
   TYPES, RATING_LABELS, computeSummary, doneSubtaskIds, effectiveTimes, isDone, reviewFor,
   scheduledOn, showsOn, subtasksOf, todosFor,
@@ -12,13 +12,15 @@ import {
   stars, summaryCard, syncPillSlot,
 } from '../components.js';
 import {
-  setCompleted, setRating, store, toggleCheck, toggleSubtask, toggleTodo,
+  setCompleted, setQuote, setRating, store, toggleCheck, toggleSubtask, toggleTodo,
 } from '../store.js';
 import { openHobbyTimeDialog, openCommonSelectionDialog } from '../day-dialogs.js';
 import { openTaskEditor } from '../screens/task-editor.js';
 import { navigate } from '../router.js';
 
 let planOpen = false;
+let leftOnly = false;
+const DEFAULT_QUOTE = 'Small steps, every day.';
 
 function alarmRows(db, key) {
   const rows = [];
@@ -213,37 +215,100 @@ function ratingCard(db, key) {
   );
 }
 
+function openQuoteDialog() {
+  const current = store.db.quote || '';
+  const input = h('textarea', {
+    class: 'note-details-input',
+    rows: '2',
+    maxlength: '200',
+    placeholder: 'Write a quote or intention for today…',
+  });
+  input.value = current;
+  dialog({
+    title: 'Today’s quote',
+    body: h('div', null,
+      input,
+      h('div', { class: 'small muted', style: { marginTop: '8px' }, text: 'Shown at the top of Today and synced between your devices.' })),
+    actions: [
+      current ? {
+        label: 'Clear',
+        kind: 'ghost',
+        onClick: () => { setQuote(''); toast('Quote cleared'); },
+      } : null,
+      { label: 'Cancel', kind: 'ghost' },
+      {
+        label: 'Save',
+        kind: 'primary',
+        onClick: () => { setQuote(input.value); toast('Quote updated'); },
+      },
+    ].filter(Boolean),
+  });
+}
+
+function quoteTitleNode(db) {
+  const quote = (db.quote || '').trim() || DEFAULT_QUOTE;
+  return h('span', { class: 'today-quote' },
+    h('span', { class: 'quote-text', text: quote }),
+    h('button', {
+      class: 'quote-edit',
+      'aria-label': 'Edit today’s quote',
+      title: 'Edit quote',
+      onclick: openQuoteDialog,
+      html: icon('pencil', 16).outerHTML,
+    }));
+}
+
+function filterToggle(totalLeft) {
+  return h('div', { class: 'segmented', role: 'group', 'aria-label': 'Filter hobbies' },
+    h('button', {
+      class: `segment ${leftOnly ? '' : 'active'}`,
+      text: 'All',
+      onclick: () => { leftOnly = false; requestRender(); },
+    }),
+    h('button', {
+      class: `segment ${leftOnly ? 'active' : ''}`,
+      text: `Left to do (${totalLeft})`,
+      onclick: () => { leftOnly = true; requestRender(); },
+    }));
+}
+
 export function todayScreen() {
   const db = store.db;
   const key = todayKey();
   const summary = computeSummary(db, key);
   const left = summary.total - summary.done;
 
-  const scheduled = db.hobbies.filter((hobby) => hobby.type !== TYPES.OCCASIONAL && showsOn(hobby, key));
-  const occasional = db.hobbies.filter((hobby) => hobby.type === TYPES.OCCASIONAL);
+  const allScheduled = db.hobbies.filter((hobby) => hobby.type !== TYPES.OCCASIONAL && showsOn(hobby, key));
+  const allOccasional = db.hobbies.filter((hobby) => hobby.type === TYPES.OCCASIONAL);
+  const incomplete = (hobby) => !isDone(db, hobby, key);
+  const leftCount = [...allScheduled, ...allOccasional].filter(incomplete).length;
+  const scheduled = leftOnly ? allScheduled.filter(incomplete) : allScheduled;
+  const occasional = leftOnly ? allOccasional.filter(incomplete) : allOccasional;
 
   const hobbiesSection = h('div', null,
     h('div', { class: 'section-head' },
       h('h2', { class: 'section-title', text: "Today's hobbies" }),
       h('div', { class: 'row', style: { gap: '10px' } },
-        h('span', { class: 'section-caption', text: `${Math.max(left, 0)} left` }),
+        filterToggle(leftCount),
         h('button', {
           class: 'btn btn-ghost btn-sm',
           text: '+ New',
           onclick: () => navigate('/new-hobby'),
         }))),
     db.hobbies.length
-      ? h('div', null,
-        scheduled.length ? groupLabel('Scheduled') : null,
-        ...scheduled.map((hobby) => hobbyCard(db, hobby, key, { onOpen: (hh) => navigate(`/hobby/${hh.id}`) })),
-        occasional.length ? groupLabel('Occasional') : null,
-        ...occasional.map((hobby) => hobbyCard(db, hobby, key, { onOpen: (hh) => navigate(`/hobby/${hh.id}`) })))
+      ? (leftOnly && !scheduled.length && !occasional.length
+        ? h('div', { class: 'card' }, h('div', { class: 'empty', text: 'Nothing left for today 🎉' }))
+        : h('div', null,
+          scheduled.length ? groupLabel('Scheduled') : null,
+          ...scheduled.map((hobby) => hobbyCard(db, hobby, key, { onOpen: (hh) => navigate(`/hobby/${hh.id}`) })),
+          occasional.length ? groupLabel('Occasional') : null,
+          ...occasional.map((hobby) => hobbyCard(db, hobby, key, { onOpen: (hh) => navigate(`/hobby/${hh.id}`) }))))
       : emptyHint('No hobbies yet — tap “New” to create one.'),
   );
 
   const node = h('div', null,
     header({
-      title: `${greeting()} 👋`,
+      titleNode: quoteTitleNode(db),
       sub: fullDateLabel(key),
       challenge: challengeHeading(db),
       right: [

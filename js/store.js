@@ -43,6 +43,8 @@ function copyDomain(dst, src, domain) {
     dst.overrides = src.overrides;
     dst.challengeStart = src.challengeStart;
     dst.challengeStartUpdatedAt = src.challengeStartUpdatedAt;
+    dst.quote = src.quote;
+    dst.quoteUpdatedAt = src.quoteUpdatedAt;
   } else {
     dst.projects = src.projects;
     dst.tickets = src.tickets;
@@ -711,6 +713,13 @@ export function setDaySummary(key, summary) {
 
 // ------------------------------------------------------------ account scoped
 
+export function setQuote(quote) {
+  mutate((db) => {
+    db.quote = String(quote || '').slice(0, 200);
+    db.quoteUpdatedAt = Date.now();
+  });
+}
+
 export function setChallengeStart(dateKey) {
   mutate((db) => {
     db.challengeStart = dateKey || null;
@@ -1273,6 +1282,8 @@ export function importHobbiesData(data) {
     db.overrides = parsed.overrides;
     db.challengeStart = parsed.challengeStart;
     db.challengeStartUpdatedAt = parsed.challengeStartUpdatedAt;
+    db.quote = parsed.quote || '';
+    db.quoteUpdatedAt = parsed.quoteUpdatedAt || 0;
   });
 }
 

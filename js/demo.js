@@ -204,6 +204,8 @@ function buildDemoSnapshot() {
     isMain: true,
     challengeStart: start,
     challengeStartUpdatedAt: dt(38).valueOf(),
+    quote: 'Small steps, every day.',
+    quoteUpdatedAt: dt(2).valueOf(),
     hobbies,
     subtasks,
     logs,

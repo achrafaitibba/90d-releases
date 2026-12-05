@@ -38,6 +38,8 @@ export function emptyDb() {
     noteRows: [],
     challengeStart: null,
     challengeStartUpdatedAt: 0,
+    quote: '',
+    quoteUpdatedAt: 0,
     updatedAt: 0,
     // rebuilt indexes
     hobbiesById: new Map(),
@@ -141,6 +143,8 @@ export function parseSnapshot(data) {
   db.updatedAt = num(data?.updatedAt, 0);
   db.challengeStart = data?.challengeStart || null;
   db.challengeStartUpdatedAt = num(data?.challengeStartUpdatedAt, 0);
+  db.quote = typeof data?.quote === 'string' ? data.quote : '';
+  db.quoteUpdatedAt = num(data?.quoteUpdatedAt, 0);
   db.hobbies = (data?.hobbies || []).map(parseHobby).filter(Boolean)
     .sort((a, b) => a.sortOrder - b.sortOrder || a.id - b.id);
   db.subtasks = (data?.subtasks || []).map((s) => ({
@@ -417,6 +421,8 @@ export function serializeHobbySnapshot(db) {
     isMain: false,
     challengeStart: db.challengeStart || '',
     challengeStartUpdatedAt: db.challengeStartUpdatedAt || 0,
+    quote: db.quote || '',
+    quoteUpdatedAt: db.quoteUpdatedAt || 0,
     hobbies: db.hobbies.map(hobbyToWire),
     subtasks: db.subtasks.map((s) => ({ id: s.id, hobbyId: s.hobbyId, name: s.name, position: s.position })),
     logs: db.logs.map(logToWire),
@@ -454,6 +460,8 @@ export function serializeSnapshot(db) {
     isMain: false,
     challengeStart: db.challengeStart || '',
     challengeStartUpdatedAt: db.challengeStartUpdatedAt || 0,
+    quote: db.quote || '',
+    quoteUpdatedAt: db.quoteUpdatedAt || 0,
     hobbies: db.hobbies.map(hobbyToWire),
     subtasks: db.subtasks.map((s) => ({ id: s.id, hobbyId: s.hobbyId, name: s.name, position: s.position })),
     logs: db.logs.map(logToWire),
@@ -478,6 +486,8 @@ export const EMPTY_WIRE = Object.freeze({
   isMain: false,
   challengeStart: '',
   challengeStartUpdatedAt: 0,
+  quote: '',
+  quoteUpdatedAt: 0,
   hobbies: [],
   subtasks: [],
   logs: [],
@@ -610,6 +620,25 @@ export function mergeThreeWay(baseWire, localWire, remoteWire, preferLocal, doma
   if (wantsHobbies) {
     out.challengeStart = startPick.value;
     out.challengeStartUpdatedAt = startPick.at;
+
+    // quote: pure last-write-wins on quoteUpdatedAt; tie → preferLocal.
+    const quoteParts = [
+      { value: base.quote || '', at: Number(base.quoteUpdatedAt) || 0 },
+      { value: local.quote || '', at: Number(local.quoteUpdatedAt) || 0 },
+      { value: remote.quote || '', at: Number(remote.quoteUpdatedAt) || 0 },
+    ];
+    const quoteLocalChanged = !same(quoteParts[1], quoteParts[0]);
+    const quoteRemoteChanged = !same(quoteParts[2], quoteParts[0]);
+    let quotePick;
+    if (!quoteLocalChanged) quotePick = quoteParts[2];
+    else if (!quoteRemoteChanged) quotePick = quoteParts[1];
+    else quotePick = quoteParts[1].at > quoteParts[2].at
+      ? quoteParts[1]
+      : quoteParts[1].at < quoteParts[2].at
+        ? quoteParts[2]
+        : (preferLocal ? quoteParts[1] : quoteParts[2]);
+    out.quote = quotePick.value;
+    out.quoteUpdatedAt = quotePick.at;
   }
 
   for (const collection of COLLECTIONS) {

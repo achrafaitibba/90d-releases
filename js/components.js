@@ -88,14 +88,15 @@ export function sectionHead(title, caption) {
 export const emptyHint = (text) => h('div', { class: 'empty', text });
 export const groupLabel = (text) => h('div', { class: 'group-label', text });
 
-export function header({ eyebrow, title, sub, challenge, right = [], back = null }) {
+export function header({ eyebrow, title, titleNode = null, sub, challenge, right = [], back = null }) {
+  const titleContent = titleNode != null ? titleNode : (title || '');
   return h('div', { class: 'header-row' },
     h('div', { class: 'header-left' },
       h('div', { class: 'row', style: { gap: '10px', alignItems: 'flex-start' } },
         back ? h('button', { class: 'back-btn', 'aria-label': 'Back', onclick: back, html: '‹' }) : null,
         h('div', null,
           eyebrow ? h('div', { class: 'header-eyebrow', text: eyebrow }) : null,
-          h('h1', { class: `screen-title ${back ? 'sm' : ''}`, text: title || '' }),
+          h('h1', { class: `screen-title ${back ? 'sm' : ''}` }, titleContent),
           sub ? h('div', { class: 'header-sub', text: sub }) : null,
           challenge ? h('div', { class: 'challenge-line', text: challenge }) : null,
         ),

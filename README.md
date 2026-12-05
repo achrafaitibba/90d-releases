@@ -11,8 +11,11 @@ two-column calendar, PWA/offline shell.
 
 Everything the phone does except device-only features:
 
-- **Today** — summary, collapsible plan, tomorrow teaser, rating, day-complete
-  flag, all five hobby types with comments and per-day time edits.
+- **Today** — an editable motivational quote instead of a greeting (synced
+  between devices), summary, collapsible plan, tomorrow teaser, rating,
+  day-complete flag, all five hobby types with comments and per-day time edits,
+  plus an **All / Left to do (n)** filter that shows only incomplete hobbies
+  (partial subtask cards stay visible).
 - **Hobbies** — search, type filters, reorder, task library (add/edit/delete),
   create/edit/delete hobbies (all five types, measurements, schedules, specific
   dates + repeat, reminders/end time, streak/counter toggles, subtasks).
