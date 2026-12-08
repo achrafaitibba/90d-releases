@@ -16,15 +16,16 @@ Everything the phone does except device-only features:
   day-complete flag, all five hobby types with comments and per-day time edits,
   plus an **All / Left to do (n)** filter that shows only incomplete hobbies
   (partial subtask cards stay visible). An **Achievements** card under the
-  summary shows two percentages for the day: **Weighted** (hobby importance
-  spread over its subtasks) and **Equal** (plain atomic done/total).
+  summary shows one importance-weighted percentage for the day: each hobby's
+  decimal weight is spread over its subtasks (or earned whole for one-tap
+  hobbies), and custom tasks count as 1.
 - **Hobbies** — search, type filters, reorder, task library (add/edit/delete),
   create/edit/delete hobbies (all five types, measurements, schedules, specific
-  dates + repeat, reminders/end time, importance 1–5, streak/counter toggles,
+  dates + repeat, reminders/end time, importance (any positive decimal), streak/counter toggles,
   subtasks).
 - **Hobby detail** — stats, last-7-days bars, logging, history, edit, delete.
 - **Calendar / day editor** — month grid with ratings, day detail (with the same
-  Weighted / Equal achievement percentages for the selected day), rating +
+  importance-weighted achievement percentage for the selected day), rating +
   notes, activity lines (completed **and** missed), task editing on any day.
 - **Tomorrow** — next-day plan and tasks.
 - **Settings** — account, instant two-way sync, theme, challenge start
@@ -65,15 +66,18 @@ Settings; mobile web: a fifth **Projects** bottom-nav item):
   creation date/time is editable, last-edited date/time is automatic and shown
   in the editor and on cards.
 - **Copy a ticket as text** — the ticket editor's **Copy as text** button copies
-  the current title, status, priority, labels, dates, done flag and details as
-  markdown intended to be pasted into a coding agent. Unsaved edits are included.
-  The phone produces the identical block (see
-  [`../docs/PROJECTS_V2.md`](../docs/PROJECTS_V2.md)).
-- **Drag & drop on the board** — drag a ticket card (mouse, touch or pen) and
-  drop it into another status column; the ticket's status changes through the
-  normal store update so sync and the project-note mirror stay consistent.
-  A short press still opens the ticket editor; drag with a horizontal intent on
-  touch so vertical swipes keep scrolling.
+  just the ticket title and its long-text details as plain text for a coding
+  agent: `title`, a blank line, then the details (only the title line when there
+  are no details). Unsaved edits are included. The phone produces the identical
+  block (see [`../docs/PROJECTS_V2.md`](../docs/PROJECTS_V2.md)).
+- **Drag & drop on the board** — drag a ticket card (mouse, touch or pen) to
+  reorder it inside its column or drop it into another status column at the
+  exact position shown by the insertion line. The change goes through the
+  normal store update (`statusId` + reindexed `order` fields) so sync and the
+  project-note mirror stay consistent. Columns stretch to the tallest column so
+  the empty area under a short column is still a drop target. A short press
+  still opens the ticket editor, drag with a horizontal intent on touch so
+  vertical swipes keep scrolling, and Escape cancels a drag.
 - **Move / clone tickets** — a ticket can be moved to another project (its note
   row moves with it) or cloned into one, keeping the project-note mirror.
 - **Status templates** — save a project's ordered status list as a template and
@@ -145,7 +149,7 @@ Checks:
 ```bash
 node .test/snapshot.test.mjs     # wire format + three-way merge rules
 node .test/store.test.mjs        # store mutations (labels, priorities, move/clone, ordering)
-node .test/achievements.test.mjs # Weighted/Equal achievement math + hobby weight (wire 1..5)
+node .test/achievements.test.mjs # importance-weighted achievement math + decimal hobby weight
 node .test/ticket-text.test.mjs  # "Copy as text" block shared with Android
 ```
 

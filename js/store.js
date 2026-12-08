@@ -1120,6 +1120,67 @@ export function moveTicket(id, statusId) {
   updateTicket(id, { statusId });
 }
 
+/** One column's tickets in board order (stable: order, then id). */
+function orderedTicketsFor(db, projectId, statusId) {
+  return db.tickets
+    .filter((t) => t.projectId === projectId && t.statusId === statusId)
+    .sort((a, b) => (a.order - b.order) || (a.id - b.id));
+}
+
+/** The column's tickets after `ticket` is placed before `beforeTicketId` (null = end). */
+function insertIntoColumn(db, ticket, targetStatusId, beforeTicketId) {
+  const column = orderedTicketsFor(db, ticket.projectId, targetStatusId);
+  const siblings = column.filter((t) => t.id !== ticket.id);
+  const wanted = beforeTicketId == null
+    ? siblings.length
+    : siblings.findIndex((t) => t.id === Number(beforeTicketId));
+  const insertAt = wanted < 0 ? siblings.length : wanted;
+  return { column, next: [...siblings.slice(0, insertAt), ticket, ...siblings.slice(insertAt)] };
+}
+
+/**
+ * Drag & drop ordering: place a ticket before `beforeTicketId` (null = end of
+ * the column) in `statusId`, moving it there first when the status changes.
+ * The affected column(s) are reindexed to a dense 0..n-1 `order` so the board
+ * order is stable and syncs through the normal management snapshot. The
+ * project-note mirror (`noteRowId`) is preserved; a pure reorder does not bump
+ * `updatedAt` (a status change does, like updateTicket). Returns true when the
+ * board order actually changed; an in-place drop is a true no-op (the domain is
+ * not marked dirty).
+ */
+export function reorderTicket(id, statusId, beforeTicketId = null) {
+  const ticketId = Number(id);
+  const ticket = store.db.tickets.find((t) => t.id === ticketId);
+  const project = ticket ? store.db.projectsById.get(ticket.projectId) : null;
+  if (!ticket || !project) return false;
+  const targetStatusId = validStatusId(project, statusId);
+  const sourceStatusId = ticket.statusId;
+  const preview = insertIntoColumn(store.db, ticket, targetStatusId, beforeTicketId);
+  const unchanged = sourceStatusId === targetStatusId
+    && preview.next.length === preview.column.length
+    && preview.next.every((t, index) => t.id === preview.column[index].id);
+  if (unchanged) return false;
+
+  mutateManagement((db) => {
+    const live = db.tickets.find((t) => t.id === ticketId);
+    if (!live) return;
+    const source = live.statusId;
+    const at = timestamp();
+    const { next } = insertIntoColumn(db, live, targetStatusId, beforeTicketId);
+    next.forEach((t, index) => { if (t.order !== index) t.order = index; });
+    if (source !== targetStatusId) {
+      live.statusId = targetStatusId;
+      live.updatedAt = at;
+      // Mirror the normal status update onto the linked project-note row.
+      const row = live.noteRowId ? db.noteRows.find((r) => r.id === live.noteRowId) : null;
+      if (row) row.updatedAt = at;
+      // The ticket just left its old column: densify the remaining orders.
+      orderedTicketsFor(db, live.projectId, source).forEach((t, index) => { if (t.order !== index) t.order = index; });
+    }
+  });
+  return true;
+}
+
 export function deleteTicket(id) {
   const ticketId = Number(id);
   mutateManagement((db) => {

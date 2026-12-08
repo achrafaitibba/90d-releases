@@ -19,6 +19,7 @@ import { openTaskEditor } from '../screens/task-editor.js';
 import { navigate } from '../router.js';
 
 let planOpen = false;
+let occasionalOpen = false;
 let leftOnly = false;
 const DEFAULT_QUOTE = 'Small steps, every day.';
 
@@ -184,6 +185,35 @@ function planCard(db, key) {
   );
 }
 
+/**
+ * Occasional hobbies stay on Today but start minimized, using the same
+ * collapsible-card interaction as the "Today's plan" card above: header +
+ * count/summary + chevron, tap to expand/collapse. Scheduled hobbies are
+ * rendered unchanged in the section above. The open state is session-only.
+ */
+function occasionalCard(db, key, hobbies) {
+  const left = hobbies.filter((hobby) => !isDone(db, hobby, key)).length;
+  const summaryText = `${hobbies.length} item${hobbies.length > 1 ? 's' : ''} · ${left} left · ${occasionalOpen ? 'tap to collapse' : 'tap to expand'}`;
+  const body = h('div', { class: 'collapsible-body' });
+  if (occasionalOpen) {
+    hobbies.forEach((hobby) => body.appendChild(
+      hobbyCard(db, hobby, key, { onOpen: (hh) => navigate(`/hobby/${hh.id}`) }),
+    ));
+  }
+  return h('div', { class: 'card collapsible occasional-card' },
+    h('button', {
+      class: 'collapsible-head occasional-head',
+      'aria-expanded': occasionalOpen ? 'true' : 'false',
+      onclick: () => { occasionalOpen = !occasionalOpen; requestRender(); },
+    },
+    h('span', { class: 'card-title', text: 'Occasional' }),
+    h('span', { class: 'section-caption', text: summaryText }),
+    h('span', { style: { color: 'var(--text-3)', display: 'inline-flex' }, html: icon(occasionalOpen ? 'chevronUp' : 'chevronDown', 16).outerHTML }),
+    ),
+    occasionalOpen ? body : null,
+  );
+}
+
 function tomorrowTeaser(db) {
   const tomorrow = addDays(todayKey(), 1);
   const names = db.hobbies
@@ -258,30 +288,24 @@ function quoteTitleNode(db) {
     }));
 }
 
-function achievementRow(label, data, kind) {
-  return h('div', { class: 'achievement-row', title: `${label}: ${data.pct}%` },
-    h('div', { class: 'achievement-line' },
-      h('span', { class: 'achievement-label', text: label }),
-      h('span', { class: 'achievement-pct', text: `${data.pct}%` })),
-    h('div', {
-      class: 'achievement-bar',
-      role: 'progressbar',
-      'aria-label': `${label} achievement`,
-      'aria-valuemin': '0',
-      'aria-valuemax': '100',
-      'aria-valuenow': String(data.pct),
-    }, h('div', { class: `achievement-fill ${kind}`, style: { width: `${data.pct}%` } })));
-}
-
 function achievementsCard(db, key) {
   const stats = achievementStats(db, key);
   return h('section', { class: 'card achievements-card', 'aria-label': 'Achievements' },
     h('div', { class: 'achievements-head' },
       h('span', { class: 'card-title', text: 'Achievements' }),
       h('span', { class: 'achievement-hint', text: 'Today' })),
-    h('div', { class: 'achievement-grid' },
-      achievementRow('Weighted', stats.weighted, 'weighted'),
-      achievementRow('Equal', stats.equal, 'equal')));
+    h('div', { class: 'achievement-single' },
+      h('div', { class: 'achievement-line' },
+        h('span', { class: 'achievement-label', text: 'BY IMPORTANCE' }),
+        h('span', { class: 'achievement-pct', text: stats.label })),
+      h('div', {
+        class: 'achievement-bar',
+        role: 'progressbar',
+        'aria-label': 'Importance-weighted achievement',
+        'aria-valuemin': '0',
+        'aria-valuemax': '100',
+        'aria-valuenow': String(stats.pct),
+      }, h('div', { class: 'achievement-fill weighted', style: { width: `${stats.pct}%` } }))));
 }
 
 function filterToggle(totalLeft) {
@@ -327,8 +351,7 @@ export function todayScreen() {
         : h('div', null,
           scheduled.length ? groupLabel('Scheduled') : null,
           ...scheduled.map((hobby) => hobbyCard(db, hobby, key, { onOpen: (hh) => navigate(`/hobby/${hh.id}`) })),
-          occasional.length ? groupLabel('Occasional') : null,
-          ...occasional.map((hobby) => hobbyCard(db, hobby, key, { onOpen: (hh) => navigate(`/hobby/${hh.id}`) }))))
+          occasional.length ? occasionalCard(db, key, occasional) : null))
       : emptyHint('No hobbies yet — tap “New” to create one.'),
   );
 

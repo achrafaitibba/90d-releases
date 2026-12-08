@@ -59,31 +59,24 @@ function openJumpDialog() {
   });
 }
 
-function achievementRow(label, data, kind) {
-  return h('div', { class: 'achievement-row', title: `${label}: ${data.pct}%` },
-    h('div', { class: 'achievement-line' },
-      h('span', { class: 'achievement-label', text: label }),
-      h('span', { class: 'achievement-pct', text: `${data.pct}%` })),
-    h('div', {
-      class: 'achievement-bar',
-      role: 'progressbar',
-      'aria-label': `${label} achievement`,
-      'aria-valuemin': '0',
-      'aria-valuemax': '100',
-      'aria-valuenow': String(data.pct),
-    }, h('div', { class: `achievement-fill ${kind}`, style: { width: `${data.pct}%` } })));
-}
-
-/** Same two percentages as Today, for the day selected in the calendar grid. */
 function achievementsCard(db, key) {
   const stats = achievementStats(db, key);
   return h('section', { class: 'card achievements-card', 'aria-label': 'Achievements' },
     h('div', { class: 'achievements-head' },
       h('span', { class: 'card-title', text: 'Achievements' }),
       h('span', { class: 'achievement-hint', text: 'Selected day' })),
-    h('div', { class: 'achievement-grid' },
-      achievementRow('Weighted', stats.weighted, 'weighted'),
-      achievementRow('Equal', stats.equal, 'equal')));
+    h('div', { class: 'achievement-single' },
+      h('div', { class: 'achievement-line' },
+        h('span', { class: 'achievement-label', text: 'BY IMPORTANCE' }),
+        h('span', { class: 'achievement-pct', text: stats.label })),
+      h('div', {
+        class: 'achievement-bar',
+        role: 'progressbar',
+        'aria-label': 'Importance-weighted achievement',
+        'aria-valuemin': '0',
+        'aria-valuemax': '100',
+        'aria-valuenow': String(stats.pct),
+      }, h('div', { class: 'achievement-fill weighted', style: { width: `${stats.pct}%` } }))));
 }
 
 function calendarCard(db) {

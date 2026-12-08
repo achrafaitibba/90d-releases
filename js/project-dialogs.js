@@ -459,22 +459,12 @@ export function openTicketEditor({ ticket = null, projectId, defaultStatusId = n
   const moveSection = isEdit ? moveCloneSection(ticket, project, onSaved) : null;
 
   // Copy the ticket as plain text (current, unsaved field values included) so it
-  // can be pasted into a coding agent. Same format as the Android app.
+  // can be pasted into a coding agent. Same minimal format as the Android app:
+  // title line, blank line, details.
   const copyTicketAsText = async () => {
-    const statusName = project.statuses.find((s) => s.id === Number(statusSelect.value))?.name || '';
-    const labelNames = labels.value()
-      .map((id) => store.db.labelsById.get(Number(id))?.name)
-      .filter(Boolean);
     const copied = await copyText(ticketAsText({
       title: titleInput.value,
       description: descInput.value,
-      projectName: project.name,
-      statusName,
-      priority: priority.value(),
-      labels: labelNames,
-      createdAt: created.value() || ticket?.createdAt || Date.now(),
-      updatedAt: ticket?.updatedAt || 0,
-      done: doneInput.checked,
     }));
     toast(
       copied ? 'Ticket copied — paste it into your coding agent' : 'Could not copy the ticket',
@@ -487,7 +477,7 @@ export function openTicketEditor({ ticket = null, projectId, defaultStatusId = n
       icon('copy', 14), h('span', { text: 'Copy as text' })),
     h('div', {
       class: 'small muted copy-ticket-help',
-      text: 'Copies title, status, priority, labels, dates and details as plain text for a coding agent.',
+      text: 'Copies the ticket title and details as plain text for a coding agent.',
     }));
 
   const save = () => {
@@ -528,11 +518,24 @@ export function openTicketEditor({ ticket = null, projectId, defaultStatusId = n
         h('button', {
           class: 'btn btn-danger btn-sm',
           text: 'Delete ticket',
-          onclick: () => {
-            deleteTicket(ticket.id);
-            toast('Ticket deleted');
-            if (onSaved) onSaved();
-          },
+          onclick: () => dialog({
+            title: `Delete “${ticket.title}”?`,
+            body: ticket.noteRowId
+              ? 'This deletes the ticket and its linked note row. This cannot be undone.'
+              : 'This deletes the ticket. This cannot be undone.',
+            actions: [
+              { label: 'Cancel', kind: 'ghost' },
+              {
+                label: 'Delete',
+                kind: 'danger',
+                onClick: () => {
+                  deleteTicket(ticket.id);
+                  toast('Ticket deleted');
+                  if (onSaved) onSaved();
+                },
+              },
+            ],
+          }),
         })) : null),
     actions: [
       { label: 'Cancel', kind: 'ghost' },

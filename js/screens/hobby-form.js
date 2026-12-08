@@ -5,7 +5,7 @@ import { h, dialog, toast } from '../dom.js';
 import { icon } from '../icons.js';
 import { labelToMinutes, minutesToLabel } from '../dates.js';
 import {
-  TYPES, UNIT_ORDER, unitLabel,
+  TYPES, UNIT_ORDER, unitLabel, WEIGHT_PRESETS, clampHobbyWeight, formatWeight,
 } from '../logic.js';
 import { header } from '../components.js';
 import { blankHobbyDraft, deleteHobby, saveHobby, store } from '../store.js';
@@ -150,19 +150,38 @@ export function hobbyFormScreen(rawId) {
       h('span', { class: 'type-desc', text: option.desc }),
       )))));
 
-    // IMPORTANCE / achievement weight (1 light .. 5 essential, default 1)
+    // IMPORTANCE / achievement weight (any positive decimal, default 1)
+    const weightInput = h('input', {
+      type: 'number',
+      min: '0.1',
+      step: '0.1',
+      class: 'weight-custom',
+      value: formatWeight(state.weight),
+      'aria-label': 'Custom importance weight',
+    });
+    weightInput.addEventListener('input', () => {
+      state.weight = clampHobbyWeight(weightInput.value);
+    });
     out.push(field('Importance',
-      h('div', { class: 'weight-picker', role: 'group', 'aria-label': 'Hobby importance' },
-        [1, 2, 3, 4, 5].map((value) => h('button', {
-          type: 'button',
-          class: `weight-option ${state.weight === value ? 'selected' : ''}`,
-          'aria-pressed': state.weight === value ? 'true' : 'false',
-          'aria-label': `Importance ${value} of 5 — ${WEIGHT_LABELS[value]}`,
-          onclick: () => { state.weight = value; rerender(); },
-        },
-        h('span', { class: 'weight-number', text: String(value) }),
-        h('span', { class: 'weight-caption', text: WEIGHT_LABELS[value] })))),
-      'How much this hobby counts toward weighted achievements. 1 = light, 5 = essential.'));
+      h('div', { class: 'weight-editor' },
+        h('div', { class: 'weight-picker', role: 'group', 'aria-label': 'Hobby importance presets' },
+          WEIGHT_PRESETS.map((value) => h('button', {
+            type: 'button',
+            class: `weight-option ${Number(state.weight) === value ? 'selected' : ''}`,
+            'aria-pressed': Number(state.weight) === value ? 'true' : 'false',
+            'aria-label': `Importance ${value} — ${WEIGHT_LABELS[value]}`,
+            onclick: () => {
+              state.weight = value;
+              weightInput.value = formatWeight(value);
+              rerender();
+            },
+          },
+          h('span', { class: 'weight-number', text: String(value) }),
+          h('span', { class: 'weight-caption', text: WEIGHT_LABELS[value] })))),
+        h('label', { class: 'weight-custom-row' },
+          h('span', { text: 'Custom weight' }),
+          weightInput)),
+      'Any positive number, decimals allowed (e.g. 2.5). Weight 1 is neutral; higher means it matters more.'));
 
     // Conditional switches
     if (state.type === TYPES.COMMON_TASKS) {

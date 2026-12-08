@@ -100,7 +100,20 @@ function row(rowData) {
         class: 'plan-edit',
         style: { color: 'var(--text-3)' },
         'aria-label': 'Delete row',
-        onclick: () => deleteNoteRow(rowData.id),
+        onclick: () => dialog({
+          title: 'Delete this row?',
+          body: rowData.ticketId
+            ? `“${rowData.text}” and its linked project ticket will be deleted. This cannot be undone.`
+            : `“${rowData.text}” will be deleted. This cannot be undone.`,
+          actions: [
+            { label: 'Cancel', kind: 'ghost' },
+            {
+              label: 'Delete',
+              kind: 'danger',
+              onClick: () => { deleteNoteRow(rowData.id); },
+            },
+          ],
+        }),
         html: icon('trash', 15).outerHTML,
       }),
     ),

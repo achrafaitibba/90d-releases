@@ -35,9 +35,8 @@ export const RATING_LABELS = ['', 'Not great', 'Meh', 'Okay', 'Pretty good', 'Am
 
 export const HOUR_MS = 3600000;
 
-// Hobby importance weight (Android parity: wire field `weight`): integer 1..5, default 1.
-export const WEIGHT_MIN = 1;
-export const WEIGHT_MAX = 5;
+// Hobby importance weight (Android parity: wire field `weight`): any positive decimal, default 1.
+export const WEIGHT_PRESETS = [1, 2, 3, 4, 5];
 
 // ---------------------------------------------------------------- formatting
 
@@ -254,11 +253,10 @@ export function computeSummary(db, key) {
   return { done, total, progress: total ? done / total : 0 };
 }
 
-/** Hobby importance: integer 1..5, default 1 (legacy records have no field). */
+/** Hobby importance: any positive decimal, default 1 (legacy records have no field). */
 export function clampHobbyWeight(value) {
   const n = Number(value);
-  const int = Number.isFinite(n) ? Math.round(n) : WEIGHT_MIN;
-  return Math.min(WEIGHT_MAX, Math.max(WEIGHT_MIN, int));
+  return Number.isFinite(n) && n > 0 ? n : 1;
 }
 
 /** The weight of a hobby record, tolerating records parsed before the field existed. */
@@ -266,53 +264,74 @@ export function hobbyWeight(hobby) {
   return clampHobbyWeight(hobby ? hobby.weight : undefined);
 }
 
-/** Whole-number percentage; 0 when there is nothing to measure. */
+/** Percentage with at most one decimal; 0 when there is nothing to measure. */
 export function achievementPercent(earned, total) {
   if (!(total > 0)) return 0;
-  return Math.min(100, Math.max(0, Math.round((earned / total) * 100)));
+  const pct = (earned / total) * 100;
+  return Math.min(100, Math.max(0, Math.round(pct * 10) / 10));
+}
+
+/** "71.4%" / "100%" display form. */
+export function achievementPercentLabel(pct) {
+  return Number.isInteger(pct) ? `${pct}%` : `${pct.toFixed(1)}%`;
+}
+
+/** "1" / "2.5" — no trailing zeros. */
+export function formatWeight(weight) {
+  const n = clampHobbyWeight(weight);
+  return Number.isInteger(n) ? String(n) : String(Number(n.toFixed(4)));
 }
 
 /**
- * The two achievement percentages for a day (Android parity; hobby `weight` 1..5).
+ * The single importance-weighted achievement for a day (Android parity).
  *
- * Over the scheduled hobbies (not occasional, scheduledOn(key)) and that day's
+ * Over scheduled hobbies (not occasional, scheduledOn(key)) and that day's
  * custom todos:
- *  - weighted: each hobby contributes its 1..5 `weight` to the total; a
- *    CHECK_IN/QUANTITY hobby earns the whole weight when done, COMMON_TASKS earns
- *    it when it counts as done (any selected subtask done), and a SUBTASKS hobby
- *    spreads its weight equally over its subtasks (prayer w=5, 5 subtasks →
- *    1 per subtask; 4 done = 4/5). Every todo is worth 1.
- *  - equal: the atomic done/total rule already shown by `computeSummary`, so the
- *    Today summary and the "Equal" percentage can never disagree.
+ *  - each hobby contributes its positive-decimal `weight` to the total;
+ *  - CHECK_IN / QUANTITY earn the whole weight when done;
+ *  - SUBTASKS split the weight equally over their subtasks (prayer w=5, 5
+ *    subtasks -> 1 each; 4 done = 4/5); a SUBTASKS hobby with no subtasks is
+ *    ignored entirely;
+ *  - COMMON_TASKS split the weight over the subtasks selected for that day;
+ *    finishing every selected subtask earns the whole weight;
+ *  - every custom (hobby-less) todo is worth 1.
  */
 export function achievementStats(db, key) {
-  let weightedEarned = 0;
-  let weightedTotal = 0;
+  let earned = 0;
+  let total = 0;
   for (const hobby of db.hobbies) {
     if (hobby.type === TYPES.OCCASIONAL) continue;
     if (!scheduledOn(hobby, key)) continue;
     const weight = hobbyWeight(hobby);
-    weightedTotal += weight;
     if (hobby.type === TYPES.SUBTASKS) {
       const subs = subtasksOf(db, hobby.id);
       if (!subs.length) continue;
+      total += weight;
       const doneIds = doneSubtaskIds(db, hobby.id, key);
       const done = subs.filter((s) => doneIds.has(s.id)).length;
-      weightedEarned += (done / subs.length) * weight;
-    } else if (isDone(db, hobby, key)) {
-      weightedEarned += weight;
+      earned += (done / subs.length) * weight;
+    } else if (hobby.type === TYPES.COMMON_TASKS) {
+      total += weight;
+      const subs = subtasksOf(db, hobby.id);
+      const selected = [...(db.selections.get(`${hobby.id}|${key}`) || [])]
+        .filter((id) => subs.some((s) => s.id === id));
+      if (selected.length) {
+        const doneIds = doneSubtaskIds(db, hobby.id, key);
+        const done = selected.filter((id) => doneIds.has(id)).length;
+        earned += (done / selected.length) * weight;
+      }
+    } else {
+      total += weight;
+      if (isDone(db, hobby, key)) earned += weight;
     }
   }
   for (const t of todosFor(db, key)) {
-    if (t.hobbyId != null) continue; // custom tasks only, same rule as computeSummary
-    weightedTotal += 1;
-    if (t.done) weightedEarned += 1;
+    if (t.hobbyId != null) continue; // custom tasks only
+    total += 1;
+    if (t.done) earned += 1;
   }
-  const equal = computeSummary(db, key);
-  return {
-    weighted: { earned: weightedEarned, total: weightedTotal, pct: achievementPercent(weightedEarned, weightedTotal) },
-    equal: { earned: equal.done, total: equal.total, pct: achievementPercent(equal.done, equal.total) },
-  };
+  const pct = achievementPercent(earned, total);
+  return { earned, total, pct, label: achievementPercentLabel(pct) };
 }
 
 /** "5/10 hobbies" breakdown for the summary card. */

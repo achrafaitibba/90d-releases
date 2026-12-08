@@ -359,7 +359,8 @@ a { color: var(--primary); text-decoration: none; }
 .achievement-bar { height: 7px; border-radius: 99px; background: var(--surface-2); overflow: hidden; }
 .achievement-fill { height: 100%; border-radius: 99px; transition: width 0.3s ease; }
 .achievement-fill.weighted { background: var(--primary); }
-.achievement-fill.equal { background: var(--blue); }
+.achievement-single { display: flex; flex-direction: column; gap: 6px; }
+.achievement-single .achievement-pct { font-size: 24px; }
 .calendar-layout .day-detail-col .achievements-card { margin-bottom: 12px; }
 @media (max-width: 400px) {
   .achievement-grid { gap: 10px; }
@@ -385,6 +386,18 @@ a { color: var(--primary); text-decoration: none; }
 }
 .weight-number { font-size: 15px; font-weight: 800; line-height: 1.1; }
 .weight-caption { font-size: 9.5px; font-weight: 700; letter-spacing: 0.02em; white-space: nowrap; }
+.weight-editor { display: flex; flex-direction: column; gap: 10px; }
+.weight-custom-row {
+  display: flex; align-items: center; gap: 10px;
+  font-size: 12px; font-weight: 600; color: var(--text-2);
+}
+.weight-custom {
+  flex: 0 1 140px; min-width: 90px;
+  background: var(--bg); color: var(--text);
+  border: 1px solid var(--border); border-radius: 10px;
+  padding: 7px 9px; font-size: 13px; font-family: inherit;
+}
+.weight-custom:focus { outline: none; border-color: var(--primary); }
 
 /* ------------------------------------------------------------------ badges */
 
@@ -503,6 +516,10 @@ a { color: var(--primary); text-decoration: none; }
   padding: 14px; text-align: left;
 }
 .collapsible-body { padding: 0 14px 14px; display: flex; flex-direction: column; gap: 8px; }
+/* Occasional hobbies (Today): the minimized card nests the normal hobby cards. */
+.occasional-card .collapsible-body { gap: 10px; }
+.collapsible-body > .card + .card { margin-top: 0; }
+.occasional-card .collapsible-body > .hobby-card { background: var(--bg); box-shadow: none; }
 .plan-row { display: flex; align-items: center; gap: 10px; }
 .plan-text { font-size: 14px; color: var(--text-2); flex: 1; min-width: 0; }
 .plan-text.done { color: var(--text-3); }
@@ -881,15 +898,15 @@ a { color: var(--primary); text-decoration: none; }
 .status-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .status-chip { font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 99px; background: var(--surface-2); color: var(--text-2); }
 .project-note-line { font-size: 11.5px; color: var(--text-3); }
-.board { display: flex; gap: 12px; overflow-x: auto; padding: 4px 2px 10px; align-items: flex-start; scrollbar-width: thin; scrollbar-color: var(--surface-2) transparent; }
+.board { display: flex; gap: 12px; overflow-x: auto; padding: 4px 2px 10px; align-items: stretch; scrollbar-width: thin; scrollbar-color: var(--surface-2) transparent; }
 .board::-webkit-scrollbar { height: 8px; }
 .board::-webkit-scrollbar-thumb { background: var(--surface-2); border-radius: 99px; }
 .board::-webkit-scrollbar-track { background: transparent; }
 .board-column { flex: 1 0 250px; max-width: 320px; background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 10px; display: flex; flex-direction: column; gap: 8px; }
 .board-column-head { display: flex; align-items: center; gap: 7px; padding: 2px 4px 6px; border-bottom: 1px solid var(--border); }
 .board-column-name { font-size: 13px; font-weight: 700; flex: 1; }
-.board-tickets { display: flex; flex-direction: column; gap: 7px; }
-.ticket-card { display: flex; flex-direction: column; gap: 4px; align-items: flex-start; text-align: left; width: 100%; background: var(--bg); border: 1px solid var(--border); border-radius: 11px; padding: 9px 10px; cursor: grab; touch-action: pan-y; -webkit-user-select: none; user-select: none; }
+.board-tickets { display: flex; flex-direction: column; gap: 7px; flex: 1 1 auto; }
+.ticket-card { position: relative; display: flex; flex-direction: column; gap: 4px; align-items: flex-start; text-align: left; width: 100%; background: var(--bg); border: 1px solid var(--border); border-radius: 11px; padding: 9px 10px; cursor: grab; touch-action: pan-y; -webkit-user-select: none; user-select: none; }
 .ticket-card:hover { border-color: var(--primary); }
 .ticket-card.done .ticket-title { text-decoration: line-through; color: var(--text-3); }
 
@@ -910,6 +927,24 @@ body.board-dragging, body.board-dragging * { cursor: grabbing !important; }
   box-shadow: 0 0 0 1px var(--primary);
 }
 .board-column.drop-target .board-column-head { border-bottom-color: var(--primary); }
+/* Insertion indicator: a 3px line in the 7px gap before/after a card, drawn as a
+   pseudo-element so it never shifts the cards under the pointer (E). */
+.ticket-card.insert-before::before,
+.ticket-card.insert-after::after {
+  content: '';
+  position: absolute; left: 0; right: 0; height: 3px;
+  border-radius: 99px;
+  background: var(--primary);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--primary) 35%, transparent);
+}
+.ticket-card.insert-before::before { top: -5px; }
+.ticket-card.insert-after::after { bottom: -5px; }
+.board-tickets.insert-line-top::before {
+  content: '';
+  display: block; height: 3px;
+  border-radius: 99px;
+  background: var(--primary);
+}
 .ticket-title { font-size: 13px; font-weight: 600; line-height: 1.35; }
 .ticket-desc { font-size: 11.5px; color: var(--text-2); line-height: 1.35; }
 .board-empty { font-size: 11.5px; color: var(--text-3); padding: 6px 2px; }

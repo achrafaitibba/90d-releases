@@ -4,7 +4,7 @@ import { h, requestRender } from '../dom.js';
 import { icon } from '../icons.js';
 import { datetimeLabel, relativeTime } from '../dates.js';
 import { header, labelChip, labelChips, priorityBadge } from '../components.js';
-import { moveTicket, noteProgress, store, ticketsForStatus } from '../store.js';
+import { noteProgress, reorderTicket, store, ticketsForStatus } from '../store.js';
 import { openLabelsManager, openProjectEditor, openTicketEditor } from '../project-dialogs.js';
 import { goBack, navigate } from '../router.js';
 
@@ -32,6 +32,7 @@ function onCardPointerDown(e, ticket, card) {
     startX: e.clientX, startY: e.clientY,
     x: e.clientX, y: e.clientY,
     active: false, frame: 0, ghost: null, targetColumn: null, targetStatusId: null,
+    beforeTicketId: null, indicatorNodes: [],
   };
   try { card.setPointerCapture(e.pointerId); } catch { /* ignore */ }
   // Listen on window (events bubble there even if a re-render detaches the card)
@@ -109,6 +110,21 @@ function scheduleDragFrame(p) {
   });
 }
 
+const INSERT_CLASSES = ['insert-before', 'insert-after', 'insert-line-top'];
+
+/** Remove the insertion line/gap drawn on the previous drag frame. */
+function clearInsertion(p) {
+  for (const node of p.indicatorNodes || []) node.classList.remove(...INSERT_CLASSES);
+  p.indicatorNodes = [];
+}
+
+/**
+ * Resolve the column under the pointer and the drop position inside it.
+ * `p.beforeTicketId` is the ticket the dragged card will be inserted before
+ * (null = end of the column). Cards hidden by the label filter are skipped
+ * here; the store helper maps the visible neighbour back to its slot in the
+ * full column order.
+ */
 function updateDropTarget(p) {
   const el = document.elementFromPoint(p.x, p.y);
   const column = el?.closest?.('.board-column') || null;
@@ -116,6 +132,29 @@ function updateDropTarget(p) {
   p.targetColumn = column;
   p.targetStatusId = column ? Number(column.dataset.statusId) : null;
   if (column) column.classList.add('drop-target');
+
+  clearInsertion(p);
+  p.beforeTicketId = null;
+  const wrap = column?.querySelector?.('.board-tickets');
+  if (!wrap) return;
+  const cards = [...wrap.querySelectorAll('.ticket-card[data-ticket-id]')]
+    .filter((card) => !card.classList.contains('dragging'));
+  const before = cards.find((card) => {
+    const rect = card.getBoundingClientRect();
+    return p.y < rect.top + rect.height / 2;
+  }) || null;
+  if (before) {
+    before.classList.add('insert-before');
+    p.indicatorNodes = [before];
+    p.beforeTicketId = Number(before.dataset.ticketId);
+  } else if (cards.length) {
+    const last = cards[cards.length - 1];
+    last.classList.add('insert-after');
+    p.indicatorNodes = [last];
+  } else {
+    wrap.classList.add('insert-line-top');
+    p.indicatorNodes = [wrap];
+  }
 }
 
 function autoScrollBoard(p) {
@@ -137,17 +176,23 @@ function autoScrollBoard(p) {
 function onCardPointerUp(e) {
   const p = press;
   if (!p || e.pointerId !== p.pointerId) return;
-  const targetStatusId = p.active && e.type !== 'pointercancel' ? p.targetStatusId : null;
+  // Re-resolve the drop position synchronously: the last animation frame may
+  // not have run since the final pointermove.
+  if (p.active && e.type !== 'pointercancel') updateDropTarget(p);
   const ticket = p.ticket;
   const wasActive = p.active;
+  const drop = wasActive && e.type !== 'pointercancel'
+    ? { statusId: p.targetStatusId, beforeTicketId: p.beforeTicketId }
+    : null;
   endPress(p);
   if (!wasActive) return; // a plain tap: let the click open the ticket editor
   // Swallow the click that browsers synthesise after a drag.
   swallowNextClick();
-  if (targetStatusId == null || !Number.isFinite(targetStatusId)) return;
-  if (targetStatusId === Number(ticket.statusId)) return; // same column: no-op
-  moveTicket(ticket.id, targetStatusId);
-  requestRender();
+  if (!drop || drop.statusId == null || !Number.isFinite(drop.statusId)) return;
+  // Same-column drops reorder; cross-column drops move and insert at the drop
+  // position. The store reindexes the affected column(s) and keeps the
+  // project-note mirror (noteRowId) intact.
+  if (reorderTicket(ticket.id, drop.statusId, drop.beforeTicketId)) requestRender();
 }
 
 function onDragKeydown(e) {
@@ -178,6 +223,7 @@ function endPress(p) {
   window.removeEventListener('keydown', onDragKeydown, true);
   window.removeEventListener('blur', onDragWindowBlur);
   window.removeEventListener('touchmove', onDragTouchMove);
+  clearInsertion(p);
   if (p.targetColumn) p.targetColumn.classList.remove('drop-target');
   if (p.ghost) p.ghost.remove();
   p.card.classList.remove('dragging');
@@ -264,7 +310,7 @@ function ticketCard(ticket) {
     role: 'button',
     tabindex: '0',
     'data-ticket-id': String(ticket.id),
-    title: 'Drag to move between statuses · click to open',
+    title: 'Drag to reorder or move between statuses · click to open',
     onpointerdown: (e) => onCardPointerDown(e, ticket, card),
     onclick: () => openTicketEditor({ ticket, projectId: ticket.projectId }),
     onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') openTicketEditor({ ticket, projectId: ticket.projectId }); },
