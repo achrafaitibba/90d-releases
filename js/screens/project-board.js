@@ -4,12 +4,198 @@ import { h, requestRender } from '../dom.js';
 import { icon } from '../icons.js';
 import { datetimeLabel, relativeTime } from '../dates.js';
 import { header, labelChip, labelChips, priorityBadge } from '../components.js';
-import { noteProgress, store, ticketsForStatus } from '../store.js';
+import { moveTicket, noteProgress, store, ticketsForStatus } from '../store.js';
 import { openLabelsManager, openProjectEditor, openTicketEditor } from '../project-dialogs.js';
 import { goBack, navigate } from '../router.js';
 
 // Multi-select label filter (OR over ticket.labelIds); survives re-renders.
 const labelFilter = new Set();
+
+// ---------------------------------------------------- drag & drop between statuses
+// Pointer Events drive this for every input type (a plain HTML5 dragstart never
+// fires for touch). A press only becomes a drag after a few pixels of movement,
+// so tapping a card still opens the ticket editor.
+
+const DRAG_THRESHOLD = 6;      // px the pointer must travel before a press becomes a drag
+const EDGE_SCROLL = 56;        // px from the board edge where auto-scroll kicks in
+const EDGE_SCROLL_SPEED = 20;  // max px scrolled per animation frame
+
+let press = null; // { card, ticket, pointerId, startX, startY, x, y, active, ghost, ... }
+
+function onCardPointerDown(e, ticket, card) {
+  if (press) return;
+  if (e.pointerType === 'mouse' && e.button !== 0) return;
+  // Let buttons inside the card (the Details chip) handle their own presses.
+  if (e.target.closest('button, a, input, textarea, select')) return;
+  press = {
+    card, ticket, pointerId: e.pointerId, pointerType: e.pointerType,
+    startX: e.clientX, startY: e.clientY,
+    x: e.clientX, y: e.clientY,
+    active: false, frame: 0, ghost: null, targetColumn: null, targetStatusId: null,
+  };
+  try { card.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+  // Listen on window (events bubble there even if a re-render detaches the card)
+  // so a press can never get stuck if the board re-renders mid-gesture.
+  window.addEventListener('pointermove', onCardPointerMove);
+  window.addEventListener('pointerup', onCardPointerUp);
+  window.addEventListener('pointercancel', onCardPointerUp);
+}
+
+function onCardPointerMove(e) {
+  const p = press;
+  if (!p || e.pointerId !== p.pointerId) return;
+  p.x = e.clientX;
+  p.y = e.clientY;
+  if (!p.card.isConnected) { endPress(p); return; }
+  if (!p.active) {
+    const dx = e.clientX - p.startX;
+    const dy = e.clientY - p.startY;
+    const adx = Math.abs(dx);
+    const ady = Math.abs(dy);
+    if (p.pointerType === 'mouse') {
+      if (dx * dx + dy * dy < DRAG_THRESHOLD * DRAG_THRESHOLD) return;
+    } else if (adx < DRAG_THRESHOLD || adx <= ady) {
+      // Touch/pen: only a sideways swipe starts a drag; a vertical one is left
+      // to the browser so the page still scrolls normally.
+      return;
+    }
+    beginDrag(p);
+  }
+  if (e.cancelable) e.preventDefault();
+  scheduleDragFrame(p);
+}
+
+function beginDrag(p) {
+  p.active = true;
+  const rect = p.card.getBoundingClientRect();
+  const ghost = p.card.cloneNode(true);
+  ghost.classList.add('drag-ghost');
+  ghost.classList.remove('dragging');
+  ghost.removeAttribute('data-ticket-id');
+  ghost.removeAttribute('tabindex');
+  ghost.removeAttribute('role');
+  ghost.setAttribute('aria-hidden', 'true');
+  ghost.style.width = `${rect.width}px`;
+  ghost.style.height = `${rect.height}px`;
+  document.body.appendChild(ghost);
+  p.ghost = ghost;
+  p.offsetX = p.startX - rect.left;
+  p.offsetY = p.startY - rect.top;
+  p.board = p.card.closest('.board');
+  p.card.classList.add('dragging');
+  p.card.setAttribute('aria-grabbed', 'true');
+  document.body.classList.add('board-dragging');
+  window.addEventListener('keydown', onDragKeydown, true);
+  window.addEventListener('blur', onDragWindowBlur);
+  // Touch scrolling is governed by touch-action, so a non-passive touchmove
+  // listener is what actually keeps the page still while a finger drags a card.
+  if (p.pointerType !== 'mouse') window.addEventListener('touchmove', onDragTouchMove, { passive: false });
+  positionGhost(p);
+}
+
+function positionGhost(p) {
+  if (!p.ghost) return;
+  p.ghost.style.transform = `translate(${Math.round(p.x - p.offsetX)}px, ${Math.round(p.y - p.offsetY)}px) rotate(1.5deg)`;
+}
+
+function scheduleDragFrame(p) {
+  if (p.frame) return;
+  p.frame = requestAnimationFrame(() => {
+    p.frame = 0;
+    if (press !== p) return;
+    positionGhost(p);
+    updateDropTarget(p);
+    if (autoScrollBoard(p)) scheduleDragFrame(p);
+  });
+}
+
+function updateDropTarget(p) {
+  const el = document.elementFromPoint(p.x, p.y);
+  const column = el?.closest?.('.board-column') || null;
+  if (p.targetColumn && p.targetColumn !== column) p.targetColumn.classList.remove('drop-target');
+  p.targetColumn = column;
+  p.targetStatusId = column ? Number(column.dataset.statusId) : null;
+  if (column) column.classList.add('drop-target');
+}
+
+function autoScrollBoard(p) {
+  const board = p.board;
+  if (!board || board.scrollWidth <= board.clientWidth + 1) return false;
+  const rect = board.getBoundingClientRect();
+  let speed = 0;
+  if (p.x < rect.left + EDGE_SCROLL) {
+    speed = -EDGE_SCROLL_SPEED * Math.min(1, (rect.left + EDGE_SCROLL - p.x) / EDGE_SCROLL);
+  } else if (p.x > rect.right - EDGE_SCROLL) {
+    speed = EDGE_SCROLL_SPEED * Math.min(1, (p.x - (rect.right - EDGE_SCROLL)) / EDGE_SCROLL);
+  }
+  if (!speed) return false;
+  const before = board.scrollLeft;
+  board.scrollLeft = before + speed;
+  return board.scrollLeft !== before;
+}
+
+function onCardPointerUp(e) {
+  const p = press;
+  if (!p || e.pointerId !== p.pointerId) return;
+  const targetStatusId = p.active && e.type !== 'pointercancel' ? p.targetStatusId : null;
+  const ticket = p.ticket;
+  const wasActive = p.active;
+  endPress(p);
+  if (!wasActive) return; // a plain tap: let the click open the ticket editor
+  // Swallow the click that browsers synthesise after a drag.
+  swallowNextClick();
+  if (targetStatusId == null || !Number.isFinite(targetStatusId)) return;
+  if (targetStatusId === Number(ticket.statusId)) return; // same column: no-op
+  moveTicket(ticket.id, targetStatusId);
+  requestRender();
+}
+
+function onDragKeydown(e) {
+  if (e.key !== 'Escape' || !press?.active) return;
+  e.preventDefault();
+  e.stopPropagation();
+  endPress(press);
+  swallowNextClick();
+}
+
+function onDragTouchMove(e) {
+  if (press?.active && e.cancelable) e.preventDefault();
+}
+
+function onDragWindowBlur() {
+  if (press) endPress(press);
+}
+
+function endPress(p) {
+  if (press === p) press = null;
+  window.removeEventListener('pointermove', onCardPointerMove);
+  window.removeEventListener('pointerup', onCardPointerUp);
+  window.removeEventListener('pointercancel', onCardPointerUp);
+  try {
+    if (p.card.hasPointerCapture?.(p.pointerId)) p.card.releasePointerCapture(p.pointerId);
+  } catch { /* ignore */ }
+  if (p.frame) cancelAnimationFrame(p.frame);
+  window.removeEventListener('keydown', onDragKeydown, true);
+  window.removeEventListener('blur', onDragWindowBlur);
+  window.removeEventListener('touchmove', onDragTouchMove);
+  if (p.targetColumn) p.targetColumn.classList.remove('drop-target');
+  if (p.ghost) p.ghost.remove();
+  p.card.classList.remove('dragging');
+  p.card.removeAttribute('aria-grabbed');
+  document.body.classList.remove('board-dragging');
+}
+
+// After a drag the browser may still deliver a click (immediately for mouse,
+// delayed for touch); swallow exactly one so we never open the editor by accident.
+function swallowNextClick() {
+  const swallow = (ev) => {
+    window.removeEventListener('click', swallow, true);
+    ev.preventDefault();
+    ev.stopPropagation();
+  };
+  window.addEventListener('click', swallow, true);
+  setTimeout(() => window.removeEventListener('click', swallow, true), 500);
+}
 
 function matchesLabelFilter(ticket) {
   if (!labelFilter.size) return true;
@@ -78,6 +264,8 @@ function ticketCard(ticket) {
     role: 'button',
     tabindex: '0',
     'data-ticket-id': String(ticket.id),
+    title: 'Drag to move between statuses · click to open',
+    onpointerdown: (e) => onCardPointerDown(e, ticket, card),
     onclick: () => openTicketEditor({ ticket, projectId: ticket.projectId }),
     onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') openTicketEditor({ ticket, projectId: ticket.projectId }); },
   },
@@ -99,7 +287,7 @@ function ticketCard(ticket) {
 function statusColumn(project, status, isDefault) {
   const allTickets = ticketsForStatus(project.id, status.id);
   const tickets = allTickets.filter(matchesLabelFilter);
-  return h('div', { class: 'board-column' },
+  return h('div', { class: 'board-column', 'data-status-id': String(status.id) },
     h('div', { class: 'board-column-head' },
       h('span', { class: 'board-column-name', text: status.name }),
       h('span', { class: 'badge badge-neutral', text: String(tickets.length) }),
@@ -145,7 +333,7 @@ export function projectBoardScreen(rawId) {
       ].filter(Boolean),
     }),
     labelFilterBar(),
-    h('div', { class: 'board' }, project.statuses.map((status) => statusColumn(project, status, status.id === project.defaultStatusId))),
+    h('div', { class: 'board', 'data-project-id': String(project.id) }, project.statuses.map((status) => statusColumn(project, status, status.id === project.defaultStatusId))),
     h('div', { class: 'board-foot', text: `New tickets go to “${(project.statuses.find((s) => s.id === project.defaultStatusId) || project.statuses[0])?.name}”. Tickets and the project note stay in sync both ways.` }),
     project.statuses.length > 1 ? h('div', { class: 'board-swipe-hint', text: '← swipe sideways for more statuses →' }) : null,
     h('div', { style: { height: '16px' } }),

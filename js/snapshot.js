@@ -5,6 +5,7 @@
 // helpers on Android; field names and value conventions stay identical.
 
 import { SNAPSHOT_SCHEMA } from './config.js';
+import { clampHobbyWeight } from './logic.js';
 
 const DAY_CSV = ['MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY', 'SUNDAY'];
 
@@ -107,6 +108,9 @@ function parseHobby(raw) {
     icon: raw.icon || '',
     colorHex: raw.color || '#16A34A',
     type: raw.type || 'CHECK_IN',
+    // Achievement importance (Android `weight`): integer 1..5, default 1 for
+    // snapshots written before the field existed.
+    weight: clampHobbyWeight(raw.weight),
     measurements,
     days,
     specificDates: String(raw.specificDates || '').split(',').filter(Boolean),
@@ -332,6 +336,7 @@ export function hobbyToWire(h) {
     icon: h.icon,
     color: h.colorHex,
     type: h.type,
+    weight: clampHobbyWeight(h.weight),
     measurements: h.measurements.map((m) => ({
       unit: m.unit,
       customUnit: m.customUnit || '',

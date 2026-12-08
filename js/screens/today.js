@@ -4,7 +4,7 @@ import { h, dialog, requestRender, toast } from '../dom.js';
 import { icon } from '../icons.js';
 import { fullDateLabel, todayKey, addDays, minutesToLabel } from '../dates.js';
 import {
-  TYPES, RATING_LABELS, computeSummary, doneSubtaskIds, effectiveTimes, isDone, reviewFor,
+  TYPES, RATING_LABELS, achievementStats, computeSummary, doneSubtaskIds, effectiveTimes, isDone, reviewFor,
   scheduledOn, showsOn, subtasksOf, todosFor,
 } from '../logic.js';
 import {
@@ -258,6 +258,32 @@ function quoteTitleNode(db) {
     }));
 }
 
+function achievementRow(label, data, kind) {
+  return h('div', { class: 'achievement-row', title: `${label}: ${data.pct}%` },
+    h('div', { class: 'achievement-line' },
+      h('span', { class: 'achievement-label', text: label }),
+      h('span', { class: 'achievement-pct', text: `${data.pct}%` })),
+    h('div', {
+      class: 'achievement-bar',
+      role: 'progressbar',
+      'aria-label': `${label} achievement`,
+      'aria-valuemin': '0',
+      'aria-valuemax': '100',
+      'aria-valuenow': String(data.pct),
+    }, h('div', { class: `achievement-fill ${kind}`, style: { width: `${data.pct}%` } })));
+}
+
+function achievementsCard(db, key) {
+  const stats = achievementStats(db, key);
+  return h('section', { class: 'card achievements-card', 'aria-label': 'Achievements' },
+    h('div', { class: 'achievements-head' },
+      h('span', { class: 'card-title', text: 'Achievements' }),
+      h('span', { class: 'achievement-hint', text: 'Today' })),
+    h('div', { class: 'achievement-grid' },
+      achievementRow('Weighted', stats.weighted, 'weighted'),
+      achievementRow('Equal', stats.equal, 'equal')));
+}
+
 function filterToggle(totalLeft) {
   return h('div', { class: 'segmented', role: 'group', 'aria-label': 'Filter hobbies' },
     h('button', {
@@ -324,6 +350,7 @@ export function todayScreen() {
     }),
     summaryCard(db),
     h('div', { style: { height: '12px' } }),
+    achievementsCard(db, key),
     planCard(db, key),
     tomorrowTeaser(db),
     ratingCard(db, key),

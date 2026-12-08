@@ -30,6 +30,63 @@ const MOBILE_NAV = [
   { route: '/settings', label: 'Settings', icon: 'settings' },
 ];
 
+// ---------------------------------------------------- collapsible navigation
+// The preference lives in localStorage and is applied to <html> as a class, so
+// the shell can re-render freely without losing it. shell.js is imported before
+// boot() renders the first screen, so the class lands before first paint.
+
+const NAV_PREF_KEY = '90d.navHidden';
+
+function readNavPref() {
+  try { return localStorage.getItem(NAV_PREF_KEY) === '1'; } catch { return false; }
+}
+
+let navHidden = readNavPref();
+applyNavClass();
+
+function applyNavClass() {
+  document.documentElement.classList.toggle('nav-hidden', navHidden);
+}
+
+function updateNavToggle(button) {
+  button.setAttribute('aria-pressed', String(!navHidden));
+  button.title = `${navHidden ? 'Show' : 'Hide'} navigation (\\)`;
+  button.replaceChildren(icon(navHidden ? 'chevronRight' : 'chevronLeft', 15));
+}
+
+function setNavHidden(hidden) {
+  navHidden = Boolean(hidden);
+  applyNavClass();
+  try { localStorage.setItem(NAV_PREF_KEY, navHidden ? '1' : '0'); } catch { /* ignore */ }
+  const button = document.querySelector('.nav-toggle');
+  if (button) updateNavToggle(button);
+}
+
+function toggleNav() {
+  setNavHidden(!navHidden);
+}
+
+function navToggleButton() {
+  const button = h('button', {
+    class: 'nav-toggle',
+    type: 'button',
+    'aria-label': 'Toggle navigation',
+    onclick: toggleNav,
+  });
+  updateNavToggle(button);
+  return button;
+}
+
+function onNavShortcut(e) {
+  if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.key !== '\\' && e.key !== '|') return;
+  const el = document.activeElement;
+  if (el?.matches?.('input, textarea, select, [contenteditable="true"]')) return;
+  if (document.querySelector('.dialog-overlay')) return;
+  e.preventDefault();
+  toggleNav();
+}
+
 function isActive(route) {
   return activeRoute === route || (route !== '/' && activeRoute.startsWith(`${route}/`));
 }
@@ -41,6 +98,7 @@ let activeRoute = '/today';
 export function initShell(container, screenFactory) {
   root = container;
   getScreen = screenFactory;
+  document.addEventListener('keydown', onNavShortcut);
 }
 
 export function activeNav() {
@@ -215,27 +273,28 @@ export function renderApp(route) {
 
   const shell = h('div', { class: 'app-shell' },
     h('aside', { class: 'rail' },
-      h('a', { class: 'rail-brand', href: '#/today', onclick: (e) => { e.preventDefault(); navigate('/today'); }, style: { textDecoration: 'none', color: 'inherit' } },
-        h('span', { class: 'brand-mark', text: '90' }),
-        h('span', null,
-          h('div', { class: 'rail-brand-name', text: '90d' }),
-          h('div', { class: 'rail-brand-sub', text: 'Hobbies tracker' }))),
-      h('nav', { class: 'rail-nav', 'aria-label': 'Main' },
-        h('button', {
-          class: 'rail-item',
-          style: { width: '100%', background: 'var(--primary)', color: 'var(--on-primary)', marginBottom: '8px' },
-          onclick: () => navigate('/new-hobby'),
-        }, icon('plus', 20), h('span', { text: 'New hobby' })),
-        NAV.map(navItem),
-        h('div', { class: 'rail-divider', role: 'separator' }),
-        h('div', { class: 'rail-section-label', text: 'Project management' }),
-        WORK_NAV.map(navItem)),
-      railFoot(),
-    ),
+      h('div', { class: 'rail-inner' },
+        h('a', { class: 'rail-brand', href: '#/today', onclick: (e) => { e.preventDefault(); navigate('/today'); }, style: { textDecoration: 'none', color: 'inherit' } },
+          h('span', { class: 'brand-mark', text: '90' }),
+          h('span', null,
+            h('div', { class: 'rail-brand-name', text: '90d' }),
+            h('div', { class: 'rail-brand-sub', text: 'Hobbies tracker' }))),
+        h('nav', { class: 'rail-nav', 'aria-label': 'Main' },
+          h('button', {
+            class: 'rail-item',
+            style: { width: '100%', background: 'var(--primary)', color: 'var(--on-primary)', marginBottom: '8px' },
+            onclick: () => navigate('/new-hobby'),
+          }, icon('plus', 20), h('span', { text: 'New hobby' })),
+          NAV.map(navItem),
+          h('div', { class: 'rail-divider', role: 'separator' }),
+          h('div', { class: 'rail-section-label', text: 'Project management' }),
+          WORK_NAV.map(navItem)),
+        railFoot())),
     h('main', { class: 'main' },
       h('div', { class: `content ${screen.wide ? 'wide' : ''}` }, banner, screen.node),
     ),
     h('nav', { class: 'mobile-nav', 'aria-label': 'Main' }, MOBILE_NAV.map(mobileNavItem)),
+    navToggleButton(),
   );
 
   root.replaceChildren(shell);

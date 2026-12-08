@@ -112,13 +112,20 @@ a { color: var(--primary); text-decoration: none; }
   height: 100vh;
   width: 248px;
   flex: 0 0 248px;
-  padding: 26px 18px 22px;
   border-right: 1px solid var(--border);
   background: var(--bg);
+  overflow: hidden;
+  transition: width 0.22s ease, flex-basis 0.22s ease, border-right-width 0.22s ease;
+}
+.rail-inner {
+  width: 248px;
+  height: 100%;
+  padding: 26px 18px 22px;
   display: flex;
   flex-direction: column;
   gap: 26px;
 }
+.nav-hidden .rail { width: 0; flex-basis: 0; border-right-width: 0; }
 
 .rail-brand { display: flex; align-items: center; gap: 12px; padding: 0 8px; }
 .brand-mark {
@@ -167,11 +174,49 @@ a { color: var(--primary); text-decoration: none; }
   margin: 0 auto;
   padding: 28px 22px 44px;
   flex: 1;
+  transition: padding 0.22s ease;
 }
 .content.wide { max-width: 1020px; }
 .content.narrow { max-width: 560px; }
+.nav-hidden .content,
+.nav-hidden .content.wide,
+.nav-hidden .content.narrow { max-width: none; }
+@media (min-width: 900px) {
+  .nav-hidden .content { padding-left: 36px; padding-right: 36px; }
+  .nav-hidden .board-column { max-width: 400px; }
+}
 
 .mobile-nav { display: none; }
+
+/* Slim handle on the left window edge: hide/show the navigation from either
+   state (rail on desktop, bottom bar on mobile). See shell.js. */
+.nav-toggle {
+  position: fixed;
+  left: env(safe-area-inset-left, 0px);
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 45;
+  width: 24px;
+  height: 58px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--border);
+  border-left: 0;
+  border-radius: 0 12px 12px 0;
+  background: var(--surface);
+  color: var(--text-3);
+  opacity: 0.75;
+  box-shadow: var(--shadow-card);
+  transition: opacity 0.15s ease, background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+.nav-toggle:hover,
+.nav-toggle:focus-visible { opacity: 1; background: var(--surface-2); color: var(--text); }
+.nav-hidden .nav-toggle {
+  opacity: 1;
+  background: var(--primary-soft);
+  border-color: var(--primary);
+  color: var(--primary-strong);
+}
 
 /* ------------------------------------------------------------------ header */
 
@@ -297,6 +342,49 @@ a { color: var(--primary); text-decoration: none; }
 .summary-progress { height: 10px; border-radius: 99px; background: rgba(255, 255, 255, 0.28); margin-top: 14px; overflow: hidden; }
 .summary-progress-fill { height: 100%; border-radius: 99px; background: #fff; transition: width 0.3s ease; }
 .summary-breakdown { margin-top: 10px; font-size: 12px; font-weight: 500; opacity: 0.9; }
+
+/* ------------------------------------------------------------- achievements */
+/* Two day percentages (weighted vs equal) under the summary on Today and at
+   the top of the day column on Calendar. Keep it compact. */
+.achievements-card { padding: 12px 14px 13px; }
+.achievements-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+.achievement-hint { font-size: 11px; font-weight: 600; color: var(--text-3); white-space: nowrap; }
+.achievement-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.achievement-line { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+.achievement-label {
+  font-size: 11.5px; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase;
+  color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.achievement-pct { font-size: 18px; font-weight: 800; letter-spacing: -0.02em; color: var(--text); }
+.achievement-bar { height: 7px; border-radius: 99px; background: var(--surface-2); overflow: hidden; }
+.achievement-fill { height: 100%; border-radius: 99px; transition: width 0.3s ease; }
+.achievement-fill.weighted { background: var(--primary); }
+.achievement-fill.equal { background: var(--blue); }
+.calendar-layout .day-detail-col .achievements-card { margin-bottom: 12px; }
+@media (max-width: 400px) {
+  .achievement-grid { gap: 10px; }
+  .achievement-label { font-size: 11px; }
+  .achievement-pct { font-size: 16px; }
+}
+
+/* Hobby importance picker (create/edit hobby form; the weight drives the
+   weighted achievement percentage). */
+.weight-picker { display: flex; gap: 8px; }
+.weight-option {
+  flex: 1; min-width: 0;
+  display: flex; flex-direction: column; align-items: center; gap: 2px;
+  padding: 8px 4px 7px;
+  background: var(--bg); color: var(--text-2);
+  border: 1px solid var(--border); border-radius: 12px;
+  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+}
+.weight-option:hover { border-color: var(--primary); color: var(--primary-strong); }
+.weight-option.selected {
+  border-color: var(--primary); background: var(--primary-soft); color: var(--primary-strong);
+  box-shadow: 0 0 0 1px var(--primary);
+}
+.weight-number { font-size: 15px; font-weight: 800; line-height: 1.1; }
+.weight-caption { font-size: 9.5px; font-weight: 700; letter-spacing: 0.02em; white-space: nowrap; }
 
 /* ------------------------------------------------------------------ badges */
 
@@ -725,6 +813,8 @@ a { color: var(--primary); text-decoration: none; }
 @media (max-width: 899px) {
   .rail { display: none; }
   .content { padding: 22px 20px calc(96px + env(safe-area-inset-bottom, 0px)); }
+  .nav-hidden .content { padding-bottom: calc(28px + env(safe-area-inset-bottom, 0px)); }
+  .nav-toggle { width: 20px; height: 52px; }
   .mobile-nav {
     display: grid;
     grid-template-columns: repeat(4, 1fr);
@@ -733,7 +823,9 @@ a { color: var(--primary); text-decoration: none; }
     border-top: 1px solid var(--border);
     backdrop-filter: blur(14px);
     padding: 8px 6px calc(8px + env(safe-area-inset-bottom, 0px));
+    transition: transform 0.22s ease;
   }
+  .nav-hidden .mobile-nav { transform: translateY(calc(100% + 16px)); pointer-events: none; }
   .mobile-nav-item {
     display: flex; flex-direction: column; align-items: center; gap: 4px;
     font-size: 10.5px; font-weight: 600; color: var(--text-3);
@@ -797,9 +889,27 @@ a { color: var(--primary); text-decoration: none; }
 .board-column-head { display: flex; align-items: center; gap: 7px; padding: 2px 4px 6px; border-bottom: 1px solid var(--border); }
 .board-column-name { font-size: 13px; font-weight: 700; flex: 1; }
 .board-tickets { display: flex; flex-direction: column; gap: 7px; }
-.ticket-card { display: flex; flex-direction: column; gap: 4px; align-items: flex-start; text-align: left; width: 100%; background: var(--bg); border: 1px solid var(--border); border-radius: 11px; padding: 9px 10px; }
+.ticket-card { display: flex; flex-direction: column; gap: 4px; align-items: flex-start; text-align: left; width: 100%; background: var(--bg); border: 1px solid var(--border); border-radius: 11px; padding: 9px 10px; cursor: grab; touch-action: pan-y; -webkit-user-select: none; user-select: none; }
 .ticket-card:hover { border-color: var(--primary); }
 .ticket-card.done .ticket-title { text-decoration: line-through; color: var(--text-3); }
+
+/* Kanban drag & drop (pointer events; see project-board.js). */
+.ticket-card.dragging { opacity: 0.35; border-style: dashed; cursor: grabbing; }
+.drag-ghost {
+  position: fixed; left: 0; top: 0; z-index: 70;
+  pointer-events: none; margin: 0;
+  background: var(--surface);
+  border-color: var(--primary);
+  opacity: 0.97; cursor: grabbing;
+  box-shadow: var(--shadow-pop);
+}
+body.board-dragging, body.board-dragging * { cursor: grabbing !important; }
+.board-column.drop-target {
+  border-color: var(--primary);
+  background: color-mix(in srgb, var(--primary-soft) 55%, var(--surface));
+  box-shadow: 0 0 0 1px var(--primary);
+}
+.board-column.drop-target .board-column-head { border-bottom-color: var(--primary); }
 .ticket-title { font-size: 13px; font-weight: 600; line-height: 1.35; }
 .ticket-desc { font-size: 11.5px; color: var(--text-2); line-height: 1.35; }
 .board-empty { font-size: 11.5px; color: var(--text-3); padding: 6px 2px; }

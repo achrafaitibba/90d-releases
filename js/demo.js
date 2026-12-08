@@ -16,7 +16,7 @@ function buildDemoSnapshot() {
 
   const hobbies = [
     {
-      id: 1, name: 'Workout', icon: '🏋️', color: '#16A34A', type: 'QUANTITY',
+      id: 1, name: 'Workout', icon: '🏋️', color: '#16A34A', type: 'QUANTITY', weight: 4,
       measurements: [{ unit: 'MINUTES', customUnit: '', target: 45 }],
       days: 'MONDAY,TUESDAY,WEDNESDAY,THURSDAY,FRIDAY',
       specificDates: '', specificDatesRepeat: 'OFF',
@@ -26,7 +26,7 @@ function buildDemoSnapshot() {
       showCalendarStreak: true, showChallengeStreak: true, showCounter: true,
     },
     {
-      id: 2, name: 'Reading', icon: '📖', color: '#2563EB', type: 'CHECK_IN',
+      id: 2, name: 'Reading', icon: '📖', color: '#2563EB', type: 'CHECK_IN', weight: 3,
       measurements: [{ unit: 'MINUTES', customUnit: '', target: -1 }],
       days: 'MONDAY,WEDNESDAY,FRIDAY', specificDates: '', specificDatesRepeat: 'OFF',
       reminderMinutes: 1230, endTimeMinutes: -1, preReminderMinutes: 10,
@@ -35,7 +35,7 @@ function buildDemoSnapshot() {
       showCalendarStreak: false, showChallengeStreak: true, showCounter: true,
     },
     {
-      id: 3, name: 'Prayer', icon: '🕌', color: '#0D9488', type: 'SUBTASKS',
+      id: 3, name: 'Prayer', icon: '🕌', color: '#0D9488', type: 'SUBTASKS', weight: 5,
       measurements: [{ unit: 'MINUTES', customUnit: '', target: -1 }],
       days: 'MONDAY,TUESDAY,WEDNESDAY,THURSDAY,FRIDAY,SATURDAY,SUNDAY',
       specificDates: '', specificDatesRepeat: 'OFF',
@@ -45,7 +45,7 @@ function buildDemoSnapshot() {
       showCalendarStreak: false, showChallengeStreak: true, showCounter: true,
     },
     {
-      id: 4, name: 'Sketching', icon: '✏️', color: '#8B5CF6', type: 'OCCASIONAL',
+      id: 4, name: 'Sketching', icon: '✏️', color: '#8B5CF6', type: 'OCCASIONAL', weight: 2,
       measurements: [{ unit: 'MINUTES', customUnit: '', target: -1 }],
       days: '', specificDates: '', specificDatesRepeat: 'OFF',
       reminderMinutes: -1, endTimeMinutes: -1, preReminderMinutes: 10,
@@ -54,7 +54,7 @@ function buildDemoSnapshot() {
       showCalendarStreak: true, showChallengeStreak: false, showCounter: false,
     },
     {
-      id: 5, name: 'Business reading', icon: '💼', color: '#F59E0B', type: 'COMMON_TASKS',
+      id: 5, name: 'Business reading', icon: '💼', color: '#F59E0B', type: 'COMMON_TASKS', weight: 4,
       measurements: [{ unit: 'MINUTES', customUnit: '', target: -1 }],
       days: 'TUESDAY,THURSDAY', specificDates: '2026-12-13', specificDatesRepeat: 'MONTHLY',
       reminderMinutes: 1290, endTimeMinutes: -1, preReminderMinutes: 10,

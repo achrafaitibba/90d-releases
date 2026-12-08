@@ -14,6 +14,7 @@ import { goBack, navigate } from '../router.js';
 const ICONS = ['🏋️', '📖', '🕌', '✏️', '💼', '🧘', '🚶', '💧', '🌙', '🛌', '🎯', '🎸', '🧠', '🍎', '📚', '🏃'];
 const COLORS = ['#10B981', '#16A34A', '#2563EB', '#F59E0B', '#DC2626', '#8B5CF6', '#111827', '#0D9488', '#DB2777'];
 const DAY_LABELS = ['MO', 'TU', 'WE', 'TH', 'FR', 'SA', 'SU'];
+const WEIGHT_LABELS = ['', 'Light', 'Minor', 'Medium', 'High', 'Essential'];
 const TYPE_OPTIONS = [
   { value: TYPES.CHECK_IN, icon: '✓', label: 'Check-in', desc: 'Just mark it done on scheduled days', short: '+ Add measurement' },
   { value: TYPES.QUANTITY, icon: '🔢', label: 'Quantity', desc: 'Track numbers against targets' },
@@ -28,6 +29,7 @@ function hobbyToDraft(hobby) {
     icon: hobby.icon,
     colorHex: hobby.colorHex,
     type: hobby.type,
+    weight: hobby.weight ?? 1,
     measurements: hobby.measurements.map((m) => ({ ...m })),
     days: [...hobby.days],
     specificDates: [...hobby.specificDates],
@@ -147,6 +149,20 @@ export function hobbyFormScreen(rawId) {
       h('span', { class: 'type-name', text: option.label }),
       h('span', { class: 'type-desc', text: option.desc }),
       )))));
+
+    // IMPORTANCE / achievement weight (1 light .. 5 essential, default 1)
+    out.push(field('Importance',
+      h('div', { class: 'weight-picker', role: 'group', 'aria-label': 'Hobby importance' },
+        [1, 2, 3, 4, 5].map((value) => h('button', {
+          type: 'button',
+          class: `weight-option ${state.weight === value ? 'selected' : ''}`,
+          'aria-pressed': state.weight === value ? 'true' : 'false',
+          'aria-label': `Importance ${value} of 5 — ${WEIGHT_LABELS[value]}`,
+          onclick: () => { state.weight = value; rerender(); },
+        },
+        h('span', { class: 'weight-number', text: String(value) }),
+        h('span', { class: 'weight-caption', text: WEIGHT_LABELS[value] })))),
+      'How much this hobby counts toward weighted achievements. 1 = light, 5 = essential.'));
 
     // Conditional switches
     if (state.type === TYPES.COMMON_TASKS) {

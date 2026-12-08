@@ -12,7 +12,7 @@ import {
   serializeHobbySnapshot, serializeManagementSnapshot,
 } from './snapshot.js';
 import { todayKey } from './dates.js';
-import { TYPES } from './logic.js';
+import { TYPES, clampHobbyWeight } from './logic.js';
 
 const listeners = new Set();
 const DOMAIN_LIST = [DOMAINS.HOBBY, DOMAINS.MANAGEMENT];
@@ -305,6 +305,8 @@ export function blankHobbyDraft(overrides = {}) {
     icon: '🏋️',
     colorHex: '#10B981',
     type: TYPES.CHECK_IN,
+    // Achievement importance (1 light .. 5 essential); same wire field as Android.
+    weight: 1,
     measurements: [{ unit: 'MINUTES', customUnit: null, target: null }],
     days: [1, 2, 3, 4, 5],
     specificDates: [],
@@ -332,6 +334,7 @@ function normaliseHobbyDraft(draft) {
     icon: (draft.icon || '🏋️').trim() || '🏋️',
     colorHex: draft.colorHex || '#10B981',
     type,
+    weight: clampHobbyWeight(draft.weight),
     measurements: type === TYPES.QUANTITY
       ? (draft.measurements || []).filter((m) => m && m.unit).map((m) => ({
         unit: m.unit,

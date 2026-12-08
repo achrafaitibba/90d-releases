@@ -15,12 +15,16 @@ Everything the phone does except device-only features:
   between devices), summary, collapsible plan, tomorrow teaser, rating,
   day-complete flag, all five hobby types with comments and per-day time edits,
   plus an **All / Left to do (n)** filter that shows only incomplete hobbies
-  (partial subtask cards stay visible).
+  (partial subtask cards stay visible). An **Achievements** card under the
+  summary shows two percentages for the day: **Weighted** (hobby importance
+  spread over its subtasks) and **Equal** (plain atomic done/total).
 - **Hobbies** — search, type filters, reorder, task library (add/edit/delete),
   create/edit/delete hobbies (all five types, measurements, schedules, specific
-  dates + repeat, reminders/end time, streak/counter toggles, subtasks).
+  dates + repeat, reminders/end time, importance 1–5, streak/counter toggles,
+  subtasks).
 - **Hobby detail** — stats, last-7-days bars, logging, history, edit, delete.
-- **Calendar / day editor** — month grid with ratings, day detail, rating +
+- **Calendar / day editor** — month grid with ratings, day detail (with the same
+  Weighted / Equal achievement percentages for the selected day), rating +
   notes, activity lines (completed **and** missed), task editing on any day.
 - **Tomorrow** — next-day plan and tasks.
 - **Settings** — account, instant two-way sync, theme, challenge start
@@ -65,6 +69,11 @@ Settings; mobile web: a fifth **Projects** bottom-nav item):
   markdown intended to be pasted into a coding agent. Unsaved edits are included.
   The phone produces the identical block (see
   [`../docs/PROJECTS_V2.md`](../docs/PROJECTS_V2.md)).
+- **Drag & drop on the board** — drag a ticket card (mouse, touch or pen) and
+  drop it into another status column; the ticket's status changes through the
+  normal store update so sync and the project-note mirror stay consistent.
+  A short press still opens the ticket editor; drag with a horizontal intent on
+  touch so vertical swipes keep scrolling.
 - **Move / clone tickets** — a ticket can be moved to another project (its note
   row moves with it) or cloned into one, keeping the project-note mirror.
 - **Status templates** — save a project's ordered status list as a template and
@@ -136,6 +145,7 @@ Checks:
 ```bash
 node .test/snapshot.test.mjs     # wire format + three-way merge rules
 node .test/store.test.mjs        # store mutations (labels, priorities, move/clone, ordering)
+node .test/achievements.test.mjs # Weighted/Equal achievement math + hobby weight (wire 1..5)
 node .test/ticket-text.test.mjs  # "Copy as text" block shared with Android
 ```
 
@@ -154,6 +164,10 @@ playground test, App Check).
 
 ## Layout notes
 
+- The left rail (desktop) / bottom bar (mobile) can be hidden with the slim edge
+  handle on the left or the `\` keyboard shortcut; the preference is stored in
+  `localStorage` (`90d.navHidden`). While hidden the content uses the full window
+  width instead of the 672/1020px caps.
 - Colours/type come from `mobile/.../ui/theme/Color.kt`; **dark is the default**
   like a fresh app install, with System / Light / Dark in Settings.
 - `?demo=1` renders a full sample dataset without credentials.
