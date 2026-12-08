@@ -60,6 +60,11 @@ Settings; mobile web: a fifth **Projects** bottom-nav item):
   that renames, recolours and deletes labels (deleting strips them everywhere). **Ticket dates** —
   creation date/time is editable, last-edited date/time is automatic and shown
   in the editor and on cards.
+- **Copy a ticket as text** — the ticket editor's **Copy as text** button copies
+  the current title, status, priority, labels, dates, done flag and details as
+  markdown intended to be pasted into a coding agent. Unsaved edits are included.
+  The phone produces the identical block (see
+  [`../docs/PROJECTS_V2.md`](../docs/PROJECTS_V2.md)).
 - **Move / clone tickets** — a ticket can be moved to another project (its note
   row moves with it) or cloned into one, keeping the project-note mirror.
 - **Status templates** — save a project's ordered status list as a template and
@@ -131,6 +136,7 @@ Checks:
 ```bash
 node .test/snapshot.test.mjs     # wire format + three-way merge rules
 node .test/store.test.mjs        # store mutations (labels, priorities, move/clone, ordering)
+node .test/ticket-text.test.mjs  # "Copy as text" block shared with Android
 ```
 
 ## Firebase setup (one-time, already done)

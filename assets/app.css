@@ -1039,6 +1039,9 @@ a { color: var(--primary); text-decoration: none; }
 }
 .meta-readonly.last-edited { margin-top: 6px; }
 .meta-readonly.last-edited span { color: var(--text-2); }
+.copy-ticket { margin-top: 10px; }
+.copy-ticket-btn svg { flex-shrink: 0; }
+.copy-ticket-help { margin-top: 6px; }
 .move-clone { margin-top: 4px; }
 .move-clone-row { margin-top: 2px; }
 .move-clone-row select { flex: 1 1 140px; min-width: 0; }

@@ -6,6 +6,8 @@ import { closeDialog, dialog, h, toast } from './dom.js';
 import { icon } from './icons.js';
 import { datetimeLabel, fromDatetimeLocalValue, toDatetimeLocalValue } from './dates.js';
 import { labelChip, priorityBadge } from './components.js';
+import { copyText } from './clipboard.js';
+import { ticketAsText } from './ticket-text.js';
 import {
   LABEL_COLORS, cloneTicketToProject, createLabel, createProject, createTicket,
   defaultStatuses, deleteProject, deleteStatusTemplate, deleteTicket,
@@ -456,6 +458,38 @@ export function openTicketEditor({ ticket = null, projectId, defaultStatusId = n
   const created = createdField(ticket?.createdAt);
   const moveSection = isEdit ? moveCloneSection(ticket, project, onSaved) : null;
 
+  // Copy the ticket as plain text (current, unsaved field values included) so it
+  // can be pasted into a coding agent. Same format as the Android app.
+  const copyTicketAsText = async () => {
+    const statusName = project.statuses.find((s) => s.id === Number(statusSelect.value))?.name || '';
+    const labelNames = labels.value()
+      .map((id) => store.db.labelsById.get(Number(id))?.name)
+      .filter(Boolean);
+    const copied = await copyText(ticketAsText({
+      title: titleInput.value,
+      description: descInput.value,
+      projectName: project.name,
+      statusName,
+      priority: priority.value(),
+      labels: labelNames,
+      createdAt: created.value() || ticket?.createdAt || Date.now(),
+      updatedAt: ticket?.updatedAt || 0,
+      done: doneInput.checked,
+    }));
+    toast(
+      copied ? 'Ticket copied — paste it into your coding agent' : 'Could not copy the ticket',
+      copied ? 'info' : 'error',
+    );
+  };
+
+  const copySection = h('div', { class: 'copy-ticket' },
+    h('button', { type: 'button', class: 'btn btn-outline btn-sm copy-ticket-btn', onclick: copyTicketAsText },
+      icon('copy', 14), h('span', { text: 'Copy as text' })),
+    h('div', {
+      class: 'small muted copy-ticket-help',
+      text: 'Copies title, status, priority, labels, dates and details as plain text for a coding agent.',
+    }));
+
   const save = () => {
     const title = titleInput.value.trim();
     if (!title) { toast('Give the ticket a title', 'error'); return false; }
@@ -482,6 +516,7 @@ export function openTicketEditor({ ticket = null, projectId, defaultStatusId = n
     body: h('div', null,
       field('Title', titleInput),
       field('Details (long text)', descInput),
+      copySection,
       field('Status', statusSelect),
       h('label', { class: 'checkbox-row' }, doneInput, h('span', { text: 'Done' })),
       priority.node,
