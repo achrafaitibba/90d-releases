@@ -46,6 +46,26 @@ Settings; mobile web: a fifth **Projects** bottom-nav item):
 - Moving a note into a project is **selective**: pick which rows become tickets;
   the rest stay in the note. Empty rows are editor drafts only and never create
   tickets.
+- **Browsing notes** — case-insensitive search (title, row text and project
+  name), an All / Independents / Project-notes filter, label filters, a
+  Last edited / Manual sort switch with reorder arrows, and a **Notes /
+  All tasks** toggle: *All tasks* lists the rows of every note as one flat list
+  (task + note name + project name); clicking a task opens its popup, clicking
+  the note name opens the note editor.
+- **Ticket priorities** — `P1`/`P2`/`P3` (3 = highest) shown next to ticket and
+  note-row names. **Labels** — account-wide, case-sensitive, no-space names with
+  a colour; select existing labels or create a new one while editing a ticket or
+  note row, filter the board and the notes list by label. The **Labels** button
+  next to “+ New note” (and “Edit labels” on the board filter) opens a manager
+  that renames, recolours and deletes labels (deleting strips them everywhere). **Ticket dates** —
+  creation date/time is editable, last-edited date/time is automatic and shown
+  in the editor and on cards.
+- **Move / clone tickets** — a ticket can be moved to another project (its note
+  row moves with it) or cloned into one, keeping the project-note mirror.
+- **Status templates** — save a project's ordered status list as a template and
+  apply it from the create/edit project dialog.
+- **Ordering** — projects are listed by last activity (newest first); notes by
+  last edited or by manual order.
 - Data lives in four collections (`projects`, `tickets`, `notes`, `noteRows`)
   that sync through their **own** Firestore document and their own sync channel
   (`sync/management`), separate from hobbies (`sync/main`). Settings therefore
@@ -110,6 +130,7 @@ Checks:
 
 ```bash
 node .test/snapshot.test.mjs     # wire format + three-way merge rules
+node .test/store.test.mjs        # store mutations (labels, priorities, move/clone, ordering)
 ```
 
 ## Firebase setup (one-time, already done)

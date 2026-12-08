@@ -930,3 +930,225 @@ a { color: var(--primary); text-decoration: none; }
   .quote-text { font-size: 21px; }
   .segment { padding: 5px 9px; font-size: 11px; }
 }
+
+/* ------------------------------------------------- v12 meta chips & filters */
+
+.label-chip {
+  display: inline-flex; align-items: center; gap: 4px;
+  font-size: 10.5px; font-weight: 700; letter-spacing: 0.02em; line-height: 1.4;
+  padding: 2px 8px; border-radius: 99px;
+  max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.label-row { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+.filter-bar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+  margin: 2px 0 10px;
+}
+.filter-bar-label {
+  font-size: 10px; font-weight: 700; letter-spacing: 0.08em;
+  text-transform: uppercase; color: var(--text-3); margin-right: 2px;
+}
+.chip-toggle {
+  display: inline-flex; align-items: center; gap: 4px;
+  border: 1px solid var(--border); background: var(--surface);
+  border-radius: 99px; padding: 3px; opacity: 0.66;
+  transition: opacity 0.12s ease, border-color 0.12s ease;
+}
+.chip-toggle:hover { opacity: 1; }
+.chip-toggle.active { opacity: 1; border-color: var(--primary); box-shadow: 0 0 0 1px var(--primary-soft); }
+.chip-toggle .label-chip { border: none; }
+.filter-clear {
+  padding: 5px 10px; font-size: 11px; font-weight: 600;
+  color: var(--text-2); opacity: 1;
+}
+
+.priority-badge {
+  display: inline-flex; align-items: center; justify-content: center;
+  font-size: 10px; font-weight: 800; letter-spacing: 0.02em;
+  padding: 1px 6px; border-radius: 6px; flex: 0 0 auto;
+}
+.priority-badge.p1 { background: var(--blue-soft); color: var(--blue); }
+.priority-badge.p2 { background: var(--amber-soft); color: var(--amber-text); }
+.priority-badge.p3 { background: var(--danger-soft); color: var(--danger); }
+
+/* ------------------------------------------------------- label picker (dialog) */
+
+.label-picker-chips { min-height: 4px; }
+.label-picker-actions { display: flex; gap: 8px; margin-top: 6px; }
+.label-picker-create {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+  margin-top: 8px; padding: 9px; border: 1px dashed var(--border); border-radius: 10px;
+}
+.label-picker-create[hidden] { display: none; }
+.field .label-name-input { flex: 1 1 140px; min-width: 120px; width: auto; }
+.label-swatches { display: flex; gap: 5px; }
+.label-swatch {
+  width: 20px; height: 20px; border-radius: 50%;
+  border: 2px solid transparent; flex: 0 0 auto;
+}
+.label-swatch.selected { border-color: var(--text); box-shadow: 0 0 0 2px var(--surface); }
+
+/* ------------------------------------------------ board ticket meta */
+
+.ticket-title-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; width: 100%; }
+.ticket-label-row { margin-top: 1px; }
+.ticket-meta { font-size: 10.5px; color: var(--text-3); }
+.ticket-meta-sep { opacity: 0.7; }
+
+/* ------------------------------------------------------ notes list extras */
+
+.notes-toolbar {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: 8px; margin: 10px 0;
+}
+.notes-toolbar-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.notes-label-filter { margin-bottom: 10px; }
+.note-card .reorder { flex: 0 0 auto; }
+.note-card .reorder button:disabled { opacity: 0.35; cursor: default; }
+.note-chevron { color: var(--text-3); display: inline-flex; flex: 0 0 auto; }
+
+.note-card.compact,
+.compact-note {
+  gap: 8px; padding: 10px 14px; border-radius: 12px;
+}
+.compact-list .note-card.compact:hover { background: var(--surface-2); }
+.note-card.compact + .note-card.compact { margin-top: 0; }
+.compact-list .note-card.compact + .note-card.compact { border-top: 1px solid var(--border); border-top-left-radius: 0; border-top-right-radius: 0; }
+.compact-list .note-card.compact:first-child { border-top-left-radius: 16px; border-top-right-radius: 16px; }
+.compact-list .note-card.compact:last-child { border-bottom-left-radius: 16px; border-bottom-right-radius: 16px; }
+.note-card.compact .note-title {
+  flex: 1; min-width: 0; font-size: 13.5px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.compact-project { font-size: 11px; color: var(--text-3); flex: 0 0 auto; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ------------------------------------------------- note editor row meta */
+
+.note-row-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.note-row { align-items: flex-start; }
+.note-row > input[type='checkbox'] { margin-top: 9px; }
+.note-row .plan-edit { margin-top: 5px; }
+.note-row-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; padding: 1px 2px 3px; }
+.note-row-meta-btn.has-meta { color: var(--primary-strong); }
+
+/* ---------------------------------------------------- dialogs: meta fields */
+
+.dialog-section-label {
+  font-size: 11px; font-weight: 700; letter-spacing: 0.06em;
+  text-transform: uppercase; color: var(--text-2); margin: 14px 0 6px;
+}
+.meta-readonly.last-edited { margin-top: 6px; }
+.meta-readonly.last-edited span { color: var(--text-2); }
+.move-clone { margin-top: 4px; }
+.move-clone-row { margin-top: 2px; }
+.move-clone-row select { flex: 1 1 140px; min-width: 0; }
+.row-topic {
+  display: flex; align-items: center; gap: 8px;
+  padding: 8px 10px; margin: 2px 0 4px;
+  background: var(--bg); border: 1px solid var(--border); border-radius: 10px;
+}
+.row-topic-text {
+  font-size: 13px; font-weight: 600; color: var(--text); min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+
+/* ------------------------------------------------------- status templates */
+
+.template-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.template-row select { flex: 1 1 160px; min-width: 0; }
+.template-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.template-prompt {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+  margin-top: 8px; padding: 9px; border: 1px dashed var(--border); border-radius: 10px;
+}
+.template-prompt[hidden] { display: none; }
+.field .template-name-input { flex: 1 1 150px; min-width: 120px; width: auto; }
+.template-delete { color: var(--text-3); }
+.template-delete:hover { color: var(--danger); }
+
+.project-last-edited { font-size: 11.5px; color: var(--text-3); }
+
+/* Move/clone row select: the shared dialog field styling only targets
+   `.dialog .field select`, and this row is not wrapped in a .field. */
+.dialog .move-clone select {
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 9px 11px;
+  font-size: 14px;
+  font-family: inherit;
+}
+.dialog .move-clone select:focus { outline: none; border-color: var(--primary); }
+
+/* ------------------------------------------- all-tasks (compact) flat list */
+
+.compact-tasks { padding: 0; overflow: hidden; }
+.compact-task-list { display: flex; flex-direction: column; }
+.compact-task {
+  display: flex; align-items: flex-start; gap: 9px;
+  padding: 9px 12px; border-top: 1px solid var(--border);
+  text-align: left; width: 100%; background: transparent; color: inherit;
+}
+.compact-task-list > .compact-task:first-child { border-top: none; }
+.compact-task:hover { background: var(--surface-2); }
+.compact-task.done .compact-task-text { text-decoration: line-through; color: var(--text-3); }
+.compact-task-check { margin-top: 2px; flex: 0 0 auto; accent-color: var(--primary); width: 15px; height: 15px; }
+.compact-task-main {
+  flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px;
+  background: transparent; border: none; color: inherit; padding: 0; text-align: left; font: inherit;
+}
+.compact-task-line { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; min-width: 0; }
+.compact-task-text { font-size: 13.5px; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.compact-task-labels { display: inline-flex; flex-wrap: wrap; gap: 3px; }
+.compact-task-details { color: var(--text-3); display: inline-flex; flex: 0 0 auto; margin-top: 2px; }
+.compact-note-link {
+  flex: 0 0 auto; display: inline-flex; align-items: center; gap: 5px; max-width: 46%;
+  background: transparent; border: 1px solid transparent; border-radius: 99px;
+  padding: 2px 8px; font: inherit; color: inherit; cursor: pointer;
+}
+.compact-note-link:hover { border-color: var(--border); background: var(--bg); }
+.compact-note-name {
+  font-size: 11px; font-weight: 700; color: var(--primary-strong);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 190px;
+}
+.compact-empty-notes { border-top: 1px solid var(--border); padding: 10px 12px; }
+.compact-empty-note {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%;
+  background: transparent; border: none; color: inherit; font: inherit; text-align: left;
+  padding: 6px 2px; cursor: pointer;
+}
+.compact-empty-note:hover { background: var(--surface-2); }
+
+/* ------------------------------------------------------- labels manager */
+
+.labels-manage-btn { display: inline-flex; align-items: center; gap: 6px; }
+.board-labels-manage-btn { display: inline-flex; align-items: center; gap: 4px; padding: 4px 9px; }
+.label-manager-list { display: flex; flex-direction: column; gap: 2px; max-height: 320px; overflow-y: auto; }
+.label-manager-row {
+  display: flex; align-items: center; gap: 8px;
+  padding: 7px 6px; border-radius: 10px;
+}
+.label-manager-row:hover { background: var(--surface-2); }
+.label-manager-row.editing { background: var(--surface-2); flex-wrap: wrap; }
+.label-usage { margin-left: auto; }
+.label-manager-row .plan-edit { opacity: 0.75; }
+.label-manager-row:hover .plan-edit { opacity: 1; }
+.label-manager-edit-name {
+  flex: 1 1 160px; min-width: 0; background: var(--bg); color: var(--text);
+  border: 1px solid var(--border); border-radius: 9px; padding: 7px 10px; font: inherit; font-size: 13px;
+}
+.label-manager-edit-name:focus { outline: none; border-color: var(--primary); }
+.label-manager-actions { display: flex; gap: 6px; margin-left: auto; }
+.label-manager-create { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.label-manager-name-input {
+  flex: 1 1 200px; min-width: 0; background: var(--bg); color: var(--text);
+  border: 1px solid var(--border); border-radius: 10px; padding: 9px 11px; font: inherit; font-size: 14px;
+}
+.label-manager-name-input:focus { outline: none; border-color: var(--primary); }
+
+/* All-tasks row: note name on top, project name under it; details dot stays inline. */
+.compact-task > .compact-note-link { flex-direction: column; align-items: flex-end; gap: 0; line-height: 1.25; }
+.compact-task > .compact-note-link .compact-note-name,
+.compact-task > .compact-note-link .compact-project { max-width: 190px; }
+.compact-task-details { margin-top: 0; align-self: center; }

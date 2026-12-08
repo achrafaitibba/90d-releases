@@ -145,6 +145,24 @@ function buildDemoSnapshot() {
 
 
   // Projects, tickets and notes (project-management area).
+  // Account-wide label registry (v12) and saved status templates.
+  const labels = [
+    { id: 9400, name: 'UI', color: '#2563EB', createdAt: dt(40).valueOf(), updatedAt: dt(5).valueOf() },
+    { id: 9401, name: 'DESIGN', color: '#8B5CF6', createdAt: dt(38).valueOf(), updatedAt: dt(6).valueOf() },
+    { id: 9402, name: 'issue', color: '#F59E0B', createdAt: dt(35).valueOf(), updatedAt: dt(7).valueOf() },
+    { id: 9403, name: 'bug', color: '#DC2626', createdAt: dt(33).valueOf(), updatedAt: dt(8).valueOf() },
+    { id: 9404, name: 'to-buy', color: '#16A34A', createdAt: dt(30).valueOf(), updatedAt: dt(9).valueOf() },
+    { id: 9405, name: 'travel', color: '#0D9488', createdAt: dt(28).valueOf(), updatedAt: dt(10).valueOf() },
+    { id: 9406, name: 'food', color: '#DB2777', createdAt: dt(25).valueOf(), updatedAt: dt(11).valueOf() },
+    { id: 9407, name: 'learn', color: '#111827', createdAt: dt(20).valueOf(), updatedAt: dt(12).valueOf() },
+  ];
+
+  const statusTemplates = [
+    { id: 9500, name: 'Default', statuses: ['Todo', 'In progress', 'Dev', 'Prod'], createdAt: dt(40).valueOf(), updatedAt: dt(4).valueOf() },
+    { id: 9501, name: 'Simple', statuses: ['Todo', 'Doing', 'Done'], createdAt: dt(25).valueOf(), updatedAt: dt(6).valueOf() },
+    { id: 9502, name: 'Garden', statuses: ['Todo', 'Planting', 'Growing', 'Shipped'], createdAt: dt(18).valueOf(), updatedAt: dt(3).valueOf() },
+  ];
+
   const projects = [
     {
       id: 9000, name: '90d app', description: 'Personal hobby tracker — mobile + web',
@@ -163,43 +181,46 @@ function buildDemoSnapshot() {
   ];
 
   const tickets = [
-    { id: 9200, projectId: 9000, title: 'Add Projects board', description: 'Kanban with editable statuses.\n\n- columns per status\n- add/edit/move tickets\n- default status for new tickets', statusId: 9003, order: 0, done: false, noteRowId: 9300, createdAt: dt(12).valueOf(), updatedAt: dt(1).valueOf() },
-    { id: 9201, projectId: 9000, title: 'Notes ↔ tickets mirroring', description: 'Checklist rows become project tickets and stay linked both ways.\nChecking a row marks the ticket done; editing either side mirrors the title.', statusId: 9002, order: 0, done: false, noteRowId: 9301, createdAt: dt(10).valueOf(), updatedAt: dt(2).valueOf() },
-    { id: 9202, projectId: 9000, title: 'Security hardening', description: 'CSP + Firebase rules + API key restrictions.\nDone: meta CSP, firestore.rules, sha256 on releases.', statusId: 9004, order: 0, done: true, noteRowId: 9302, createdAt: dt(30).valueOf(), updatedAt: dt(3).valueOf() },
-    { id: 9203, projectId: 9000, title: 'Sync V2 transactions', description: 'Instant two-way sync', statusId: 9004, order: 1, done: true, noteRowId: 9303, createdAt: dt(26).valueOf(), updatedAt: dt(4).valueOf() },
-    { id: 9204, projectId: 9000, title: 'Offline retry banner', statusId: 9001, order: 0, done: false, noteRowId: 9304, createdAt: dt(2).valueOf(), updatedAt: dt(1).valueOf() },
-    { id: 9205, projectId: 9000, title: 'Write migration notes', statusId: 9001, order: 1, done: false, noteRowId: 9305, createdAt: dt(2).valueOf(), updatedAt: dt(2).valueOf() },
-    { id: 9210, projectId: 9010, title: 'Sensor calibration', description: 'Soil moisture probes:\n- calibrate dry/wet thresholds\n- test battery life', statusId: 9012, order: 0, done: false, noteRowId: 9310, createdAt: dt(8).valueOf(), updatedAt: dt(1).valueOf() },
-    { id: 9211, projectId: 9010, title: 'Watering schedule', statusId: 9011, order: 0, done: false, noteRowId: 9311, createdAt: dt(6).valueOf(), updatedAt: dt(2).valueOf() },
+    { id: 9200, projectId: 9000, title: 'Add Projects board', description: 'Kanban with editable statuses.\n\n- columns per status\n- add/edit/move tickets\n- default status for new tickets', statusId: 9003, order: 0, done: false, noteRowId: 9300, priority: 3, labelIds: [9400], createdAt: dt(12).valueOf(), updatedAt: dt(1).valueOf() },
+    { id: 9201, projectId: 9000, title: 'Notes ↔ tickets mirroring', description: 'Checklist rows become project tickets and stay linked both ways.\nChecking a row marks the ticket done; editing either side mirrors the title.', statusId: 9002, order: 0, done: false, noteRowId: 9301, priority: 3, labelIds: [9400, 9401], createdAt: dt(10).valueOf(), updatedAt: dt(2).valueOf() },
+    { id: 9202, projectId: 9000, title: 'Security hardening', description: 'CSP + Firebase rules + API key restrictions.\nDone: meta CSP, firestore.rules, sha256 on releases.', statusId: 9004, order: 0, done: true, noteRowId: 9302, priority: 2, labelIds: [9402], createdAt: dt(30).valueOf(), updatedAt: dt(3).valueOf() },
+    { id: 9203, projectId: 9000, title: 'Sync V2 transactions', description: 'Instant two-way sync', statusId: 9004, order: 1, done: true, noteRowId: 9303, priority: 2, labelIds: [9402], createdAt: dt(26).valueOf(), updatedAt: dt(4).valueOf() },
+    { id: 9204, projectId: 9000, title: 'Offline retry banner', statusId: 9001, order: 0, done: false, noteRowId: 9304, priority: 1, labelIds: [9403], createdAt: dt(2).valueOf(), updatedAt: dt(1).valueOf() },
+    { id: 9205, projectId: 9000, title: 'Write migration notes', statusId: 9001, order: 1, done: false, noteRowId: 9305, priority: 0, labelIds: [9407], createdAt: dt(2).valueOf(), updatedAt: dt(2).valueOf() },
+    { id: 9210, projectId: 9010, title: 'Sensor calibration', description: 'Soil moisture probes:\n- calibrate dry/wet thresholds\n- test battery life', statusId: 9012, order: 0, done: false, noteRowId: 9310, priority: 2, labelIds: [9402, 9403], createdAt: dt(8).valueOf(), updatedAt: dt(1).valueOf() },
+    { id: 9211, projectId: 9010, title: 'Watering schedule', statusId: 9011, order: 0, done: false, noteRowId: 9311, priority: 1, labelIds: [9404], createdAt: dt(6).valueOf(), updatedAt: dt(2).valueOf() },
   ];
 
   const notes = [
-    { id: 9100, title: '90d app', projectId: 9000, createdAt: dt(40).valueOf(), updatedAt: dt(1).valueOf() },
-    { id: 9110, title: 'Garden tracker', projectId: 9010, createdAt: dt(20).valueOf(), updatedAt: dt(2).valueOf() },
-    { id: 9120, title: 'Ideas', projectId: null, createdAt: dt(9).valueOf(), updatedAt: dt(3).valueOf() },
+    { id: 9100, title: '90d app', projectId: 9000, sortOrder: 0, createdAt: dt(40).valueOf(), updatedAt: dt(1).valueOf() },
+    { id: 9110, title: 'Garden tracker', projectId: 9010, sortOrder: 1, createdAt: dt(20).valueOf(), updatedAt: dt(2).valueOf() },
+    { id: 9120, title: 'Ideas', projectId: -1, sortOrder: 2, createdAt: dt(9).valueOf(), updatedAt: dt(3).valueOf() },
   ];
 
-  const makeRow = (id, noteId, text, done, order, ticketId, details = '') => ({
+  const makeRow = (id, noteId, text, done, order, ticketId, details = '', priority = 0, labelIds = []) => ({
     id, noteId, text, details, done, order, ticketId: ticketId ?? -1,
+    priority, labelIds,
     createdAt: dt(9).valueOf(), updatedAt: dt(1).valueOf(),
   });
   const noteRows = [
-    makeRow(9300, 9100, 'Add Projects board', false, 0, 9200, 'Kanban with editable statuses.\n\n- columns per status\n- add/edit/move tickets\n- default status for new tickets'),
-    makeRow(9301, 9100, 'Notes ↔ tickets mirroring', false, 1, 9201, 'Checklist rows become project tickets and stay linked both ways.\nChecking a row marks the ticket done; editing either side mirrors the title.'),
-    makeRow(9302, 9100, 'Security hardening', true, 2, 9202, 'CSP + Firebase rules + API key restrictions.\nDone: meta CSP, firestore.rules, sha256 on releases.'),
-    makeRow(9303, 9100, 'Sync V2 transactions', true, 3, 9203),
-    makeRow(9304, 9100, 'Offline retry banner', false, 4, 9204, 'Web edits made offline are kept in the page and retried when the connection returns.\nShow a clear banner instead of silently failing.'),
-    makeRow(9305, 9100, 'Write migration notes', false, 5, 9205, 'Document the V1 → V2 sync move for future reference:\n- base snapshot in meta\n- three-way rules\n- phone wins structural conflicts'),
-    makeRow(9310, 9110, 'Sensor calibration', false, 0, 9210, 'Soil moisture probes:\n- calibrate dry/wet thresholds\n- test battery life'),
-    makeRow(9311, 9110, 'Watering schedule', false, 1, 9211, 'Two zones, 20 min each, every other day.'),
+    makeRow(9300, 9100, 'Add Projects board', false, 0, 9200, 'Kanban with editable statuses.\n\n- columns per status\n- add/edit/move tickets\n- default status for new tickets', 3, [9400]),
+    makeRow(9301, 9100, 'Notes ↔ tickets mirroring', false, 1, 9201, 'Checklist rows become project tickets and stay linked both ways.\nChecking a row marks the ticket done; editing either side mirrors the title.', 3, [9400, 9401]),
+    makeRow(9302, 9100, 'Security hardening', true, 2, 9202, 'CSP + Firebase rules + API key restrictions.\nDone: meta CSP, firestore.rules, sha256 on releases.', 2, [9402]),
+    makeRow(9303, 9100, 'Sync V2 transactions', true, 3, 9203, '', 2, [9402]),
+    makeRow(9304, 9100, 'Offline retry banner', false, 4, 9204, 'Web edits made offline are kept in the page and retried when the connection returns.\nShow a clear banner instead of silently failing.', 1, [9403]),
+    makeRow(9305, 9100, 'Write migration notes', false, 5, 9205, 'Document the V1 → V2 sync move for future reference:\n- base snapshot in meta\n- three-way rules\n- phone wins structural conflicts', 0, [9407]),
+    makeRow(9310, 9110, 'Sensor calibration', false, 0, 9210, 'Soil moisture probes:\n- calibrate dry/wet thresholds\n- test battery life', 2, [9402, 9403]),
+    makeRow(9311, 9110, 'Watering schedule', false, 1, 9211, 'Two zones, 20 min each, every other day.', 1, [9404]),
     // Standalone note (not linked to a project yet → “Move to project” demo).
-    makeRow(9320, 9120, 'Write a blog post about the 90-day challenge', false, 0, null, 'Outline:\n1. why I started\n2. what changed (hobbies, projects, notes)\n3. what I would do differently\n\nTarget: 1200 words, publish before the challenge ends.'),
-    makeRow(9321, 9120, 'Read Deep Work', true, 1, null, 'Finish chapter 4 and write three takeaways.'),
-    makeRow(9322, 9120, 'Try a 6am routine for a week', false, 2, null),
+    makeRow(9320, 9120, 'Write a blog post about the 90-day challenge', false, 0, null, 'Outline:\n1. why I started\n2. what changed (hobbies, projects, notes)\n3. what I would do differently\n\nTarget: 1200 words, publish before the challenge ends.', 1, [9407]),
+    makeRow(9321, 9120, 'Read Deep Work', true, 1, null, 'Finish chapter 4 and write three takeaways.', 0, [9407]),
+    makeRow(9322, 9120, 'Try a 6am routine for a week', false, 2, null, '', 2, [9407]),
+    makeRow(9323, 9120, 'Book flights for the spring trip', false, 3, null, 'Compare morning departures; stay within the travel budget.', 2, [9405]),
+    makeRow(9324, 9120, 'Plan the week of meal prep', false, 4, null, 'Sunday prep: grains, proteins, two sauces.', 1, [9406]),
   ];
 
   return {
-    schemaVersion: 10,
+    schemaVersion: 12,
     updatedAt: Date.now() - 1000 * 60 * 7,
     isMain: true,
     challengeStart: start,
@@ -222,6 +243,8 @@ function buildDemoSnapshot() {
     tickets,
     notes,
     noteRows,
+    labels,
+    statusTemplates,
   };
 }
 

@@ -23,5 +23,7 @@ export const isFirebaseConfigured = Boolean(
   firebaseConfig.apiKey && firebaseConfig.projectId && firebaseConfig.appId,
 );
 
-// Snapshot schema version understood by this client (Android: SCHEMA_VERSION 10).
-export const SNAPSHOT_SCHEMA = 11;
+// Snapshot schema version understood by this client (Android: SCHEMA_VERSION).
+// v12 adds label registry, status templates, ticket priority/labels/dates and
+// note manual ordering (see docs/PROJECTS_V2.md).
+export const SNAPSHOT_SCHEMA = 12;

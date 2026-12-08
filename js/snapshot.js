@@ -36,6 +36,8 @@ export function emptyDb() {
     tickets: [],
     notes: [],
     noteRows: [],
+    labels: [],
+    statusTemplates: [],
     challengeStart: null,
     challengeStartUpdatedAt: 0,
     quote: '',
@@ -49,6 +51,8 @@ export function emptyDb() {
     ticketsByProject: new Map(),
     notesById: new Map(),
     noteRowsByNote: new Map(),
+    labelsById: new Map(),
+    statusTemplatesById: new Map(),
   };
 }
 
@@ -77,6 +81,8 @@ export function reindex(db) {
     if (!db.noteRowsByNote.has(r.noteId)) db.noteRowsByNote.set(r.noteId, []);
     db.noteRowsByNote.get(r.noteId).push(r);
   }
+  db.labelsById = new Map(db.labels.map((l) => [l.id, l]));
+  db.statusTemplatesById = new Map(db.statusTemplates.map((t) => [t.id, t]));
   return db;
 }
 
@@ -138,8 +144,27 @@ function parseLog(raw) {
   };
 }
 
+// --- v12 management helpers ------------------------------------------------
+// Missing scalar/list fields default (priority 0, labelIds [], sortOrder 0) and
+// legacy records get createdAt = now / updatedAt = createdAt (PROJECTS_V2.md).
+
+const clampPriority = (v) => Math.min(3, Math.max(0, Math.round(num(v, 0))));
+
+const parseLabelIds = (raw) => {
+  if (!Array.isArray(raw)) return [];
+  return [...new Set(raw.map((id) => num(id, -1)).filter((id) => id > 0))].sort((a, b) => a - b);
+};
+
+function managementTimestamps(raw, now) {
+  const rawCreatedAt = num(raw.createdAt, 0);
+  const createdAt = rawCreatedAt > 0 ? rawCreatedAt : now;
+  const rawUpdatedAt = num(raw.updatedAt, 0);
+  return { createdAt, updatedAt: rawUpdatedAt > 0 ? rawUpdatedAt : createdAt };
+}
+
 export function parseSnapshot(data) {
   const db = emptyDb();
+  const now = Date.now();
   db.updatedAt = num(data?.updatedAt, 0);
   db.challengeStart = data?.challengeStart || null;
   db.challengeStartUpdatedAt = num(data?.challengeStartUpdatedAt, 0);
@@ -222,9 +247,20 @@ export function parseSnapshot(data) {
     defaultStatusId: num(p.defaultStatusId, -1) >= 0 ? num(p.defaultStatusId) : null,
     noteId: num(p.noteId, -1) >= 0 ? num(p.noteId) : null,
     archived: Boolean(p.archived),
-    createdAt: num(p.createdAt, 0),
-    updatedAt: num(p.updatedAt, 0),
+    ...managementTimestamps(p, now),
   })).filter((p) => p.id > 0);
+  db.labels = (data?.labels || []).map((l) => ({
+    id: num(l.id),
+    name: l.name || '',
+    color: /^#[0-9a-f]{6}$/i.test(l.color || '') ? l.color : '#2563EB',
+    ...managementTimestamps(l, now),
+  })).filter((l) => l.id > 0);
+  db.statusTemplates = (data?.statusTemplates || []).map((t) => ({
+    id: num(t.id),
+    name: t.name || '',
+    statuses: (Array.isArray(t.statuses) ? t.statuses : []).map((s) => String(s ?? '')),
+    ...managementTimestamps(t, now),
+  })).filter((t) => t.id > 0);
   db.tickets = (data?.tickets || []).map((t) => ({
     id: num(t.id),
     projectId: num(t.projectId),
@@ -234,15 +270,16 @@ export function parseSnapshot(data) {
     order: num(t.order, 0),
     done: Boolean(t.done),
     noteRowId: num(t.noteRowId, -1) >= 0 ? num(t.noteRowId) : null,
-    createdAt: num(t.createdAt, 0),
-    updatedAt: num(t.updatedAt, 0),
+    priority: clampPriority(t.priority),
+    labelIds: parseLabelIds(t.labelIds),
+    ...managementTimestamps(t, now),
   })).filter((t) => t.id > 0);
   db.notes = (data?.notes || []).map((n) => ({
     id: num(n.id),
     title: n.title || '',
     projectId: num(n.projectId, -1) >= 0 ? num(n.projectId) : null,
-    createdAt: num(n.createdAt, 0),
-    updatedAt: num(n.updatedAt, 0),
+    sortOrder: num(n.sortOrder, 0),
+    ...managementTimestamps(n, now),
   })).filter((n) => n.id > 0);
   db.noteRows = (data?.noteRows || []).map((r) => ({
     id: num(r.id),
@@ -252,8 +289,9 @@ export function parseSnapshot(data) {
     done: Boolean(r.done),
     order: num(r.order, 0),
     ticketId: num(r.ticketId, -1) >= 0 ? num(r.ticketId) : null,
-    createdAt: num(r.createdAt, 0),
-    updatedAt: num(r.updatedAt, 0),
+    priority: clampPriority(r.priority),
+    labelIds: parseLabelIds(r.labelIds),
+    ...managementTimestamps(r, now),
   })).filter((r) => r.id > 0);
   return reindex(db);
 }
@@ -369,6 +407,33 @@ export function projectToWire(p) {
   };
 }
 
+/** Sorted + unique label id list for the v12 wire format. */
+function labelIdsToWire(ids) {
+  const list = Array.isArray(ids) ? ids : [];
+  return [...new Set(list.map((id) => Number(id)).filter((id) => Number.isFinite(id) && id > 0))]
+    .sort((a, b) => a - b);
+}
+
+export function labelToWire(l) {
+  return {
+    id: l.id,
+    name: l.name,
+    color: l.color || '#2563EB',
+    createdAt: l.createdAt || 0,
+    updatedAt: l.updatedAt || 0,
+  };
+}
+
+export function statusTemplateToWire(t) {
+  return {
+    id: t.id,
+    name: t.name,
+    statuses: [...(t.statuses || [])].map(String),
+    createdAt: t.createdAt || 0,
+    updatedAt: t.updatedAt || 0,
+  };
+}
+
 export function ticketToWire(t) {
   return {
     id: t.id,
@@ -379,6 +444,8 @@ export function ticketToWire(t) {
     order: t.order || 0,
     done: Boolean(t.done),
     noteRowId: t.noteRowId == null ? -1 : t.noteRowId,
+    priority: Number.isFinite(Number(t.priority)) ? Math.min(3, Math.max(0, Math.round(Number(t.priority)))) : 0,
+    labelIds: labelIdsToWire(t.labelIds),
     createdAt: t.createdAt || 0,
     updatedAt: t.updatedAt || 0,
   };
@@ -389,6 +456,7 @@ export function noteToWire(n) {
     id: n.id,
     title: n.title,
     projectId: n.projectId == null ? -1 : n.projectId,
+    sortOrder: n.sortOrder || 0,
     createdAt: n.createdAt || 0,
     updatedAt: n.updatedAt || 0,
   };
@@ -403,6 +471,8 @@ export function noteRowToWire(r) {
     done: Boolean(r.done),
     order: r.order || 0,
     ticketId: r.ticketId == null ? -1 : r.ticketId,
+    priority: Number.isFinite(Number(r.priority)) ? Math.min(3, Math.max(0, Math.round(Number(r.priority)))) : 0,
+    labelIds: labelIdsToWire(r.labelIds),
     createdAt: r.createdAt || 0,
     updatedAt: r.updatedAt || 0,
   };
@@ -444,6 +514,8 @@ export function serializeManagementSnapshot(db) {
     tickets: db.tickets.map(ticketToWire),
     notes: db.notes.map(noteToWire),
     noteRows: db.noteRows.map(noteRowToWire),
+    labels: db.labels.map(labelToWire),
+    statusTemplates: db.statusTemplates.map(statusTemplateToWire),
   };
 }
 
@@ -475,6 +547,8 @@ export function serializeSnapshot(db) {
     tickets: db.tickets.map(ticketToWire),
     notes: db.notes.map(noteToWire),
     noteRows: db.noteRows.map(noteRowToWire),
+    labels: db.labels.map(labelToWire),
+    statusTemplates: db.statusTemplates.map(statusTemplateToWire),
   };
 }
 
@@ -501,6 +575,8 @@ export const EMPTY_WIRE = Object.freeze({
   tickets: [],
   notes: [],
   noteRows: [],
+  labels: [],
+  statusTemplates: [],
 });
 
 /** Canonical JSON (sorted keys) so deep equality is independent of field order. */
@@ -519,7 +595,9 @@ export const DOMAINS = {
 };
 
 export function domainOfCollection(name) {
-  return ['projects', 'tickets', 'notes', 'noteRows'].includes(name) ? DOMAINS.MANAGEMENT : DOMAINS.HOBBY;
+  return ['projects', 'tickets', 'notes', 'noteRows', 'labels', 'statusTemplates'].includes(name)
+    ? DOMAINS.MANAGEMENT
+    : DOMAINS.HOBBY;
 }
 
 // Entity identity + optional edit timestamp used to resolve both-changed cases.
@@ -537,6 +615,8 @@ const COLLECTIONS = [
   { name: 'tickets', key: (r) => String(r.id), ts: (r) => Number(r.updatedAt) || 0 },
   { name: 'notes', key: (r) => String(r.id), ts: (r) => Number(r.updatedAt) || 0 },
   { name: 'noteRows', key: (r) => String(r.id), ts: (r) => Number(r.updatedAt) || 0 },
+  { name: 'labels', key: (r) => String(r.id), ts: (r) => Number(r.updatedAt) || 0 },
+  { name: 'statusTemplates', key: (r) => String(r.id), ts: (r) => Number(r.updatedAt) || 0 },
 ];
 
 function mapFor(collection, list) {

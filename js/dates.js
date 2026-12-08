@@ -104,6 +104,28 @@ export function dateTimeLabel(epochMillis) {
   return `${MONTHS_SHORT[d.getMonth()]} ${d.getDate()}, ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
 }
 
+/** Absolute date + time label (locale-aware), e.g. "Dec 5, 2026, 14:32". */
+export function datetimeLabel(epochMillis) {
+  if (!epochMillis) return '';
+  return new Date(epochMillis).toLocaleString(undefined, {
+    year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit',
+  });
+}
+
+/** `<input type="datetime-local">` value for an epoch timestamp (local time). */
+export function toDatetimeLocalValue(epochMillis) {
+  if (!epochMillis) return '';
+  const d = new Date(epochMillis);
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}T${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+
+/** Parse a datetime-local input value back to epoch millis (null when empty/invalid). */
+export function fromDatetimeLocalValue(value) {
+  if (!value) return null;
+  const ms = new Date(value).getTime();
+  return Number.isFinite(ms) ? ms : null;
+}
+
 export function relativeTime(epochMillis) {
   if (!epochMillis) return '';
   const diff = Date.now() - epochMillis;

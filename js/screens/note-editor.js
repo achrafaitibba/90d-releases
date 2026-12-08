@@ -2,12 +2,12 @@
 
 import { h, dialog } from '../dom.js';
 import { icon } from '../icons.js';
-import { header } from '../components.js';
+import { header, labelChips, priorityBadge } from '../components.js';
 import {
   addNoteRow, deleteNote, deleteNoteRow, noteProgress, store, toggleNoteRow,
   updateNote, updateNoteRow,
 } from '../store.js';
-import { openMoveNoteDialog } from '../project-dialogs.js';
+import { openMoveNoteDialog, openNoteRowEditor } from '../project-dialogs.js';
 import { goBack, navigate } from '../router.js';
 
 function detailsArea(rowData) {
@@ -73,11 +73,29 @@ function row(rowData) {
   });
   detailsBtn.addEventListener('click', () => toggle(detailsBtn));
 
+  // Task popup affordance (priority / labels / created / last edited).
+  const metaBtn = h('button', {
+    type: 'button',
+    class: 'plan-edit note-row-meta-btn',
+    style: { color: rowData.priority || (rowData.labelIds || []).length ? 'var(--primary-strong)' : 'var(--text-3)' },
+    'aria-label': 'Task options: priority, labels and dates',
+    title: 'Priority, labels and dates',
+    onclick: () => openNoteRowEditor({ row: rowData, onSaved: () => {} }),
+    html: icon('tag', 15).outerHTML,
+  });
+
+  const metaChips = labelChips(rowData.labelIds);
+  const priority = priorityBadge(rowData.priority);
+  const meta = (priority || metaChips.length)
+    ? h('div', { class: 'note-row-meta' }, priority, ...metaChips)
+    : null;
+
   return h('div', { class: 'note-row-wrap' },
     h('div', { class: 'note-row' },
       checkbox,
-      text,
+      h('div', { class: 'note-row-main' }, text, meta),
       detailsBtn,
+      metaBtn,
       h('button', {
         class: 'plan-edit',
         style: { color: 'var(--text-3)' },

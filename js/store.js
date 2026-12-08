@@ -50,6 +50,8 @@ function copyDomain(dst, src, domain) {
     dst.tickets = src.tickets;
     dst.notes = src.notes;
     dst.noteRows = src.noteRows;
+    dst.labels = src.labels;
+    dst.statusTemplates = src.statusTemplates;
   }
 }
 
@@ -61,6 +63,12 @@ function sanitiseManagement(db) {
     db.tickets = db.tickets.filter((t) => !(t.noteRowId && blankRowIds.has(t.noteRowId)));
   }
   db.tickets = db.tickets.filter((t) => (t.title || '').trim().length > 0);
+  // labelIds are sorted/unique/filtered to existing labels on the way in too.
+  const labelIds = new Set(db.labels.map((l) => l.id));
+  const clean = (ids) => (Array.isArray(ids) ? [...new Set(ids.map(Number).filter((id) => labelIds.has(id)))]
+    .sort((a, b) => a - b) : []);
+  for (const ticket of db.tickets) ticket.labelIds = clean(ticket.labelIds);
+  for (const row of db.noteRows) row.labelIds = clean(row.labelIds);
 }
 
 export const store = {
@@ -764,6 +772,95 @@ export function currentToday() {
 }
 
 
+// ------------------------------------------------------- v12 shared helpers
+// Priority clamp, label validation and the label palette are shared with the
+// Android AppRepository (docs/PROJECTS_V2.md, business rules 12-13).
+
+export const LABEL_COLORS = ['#2563EB', '#16A34A', '#F59E0B', '#DC2626', '#8B5CF6', '#0D9488', '#DB2777', '#111827'];
+
+const LABEL_NAME_RE = /^[A-Za-z0-9-]+$/;
+const FALLBACK_LABEL_COLOR = '#2563EB';
+
+/** Integer priority clamped to 0..3 (0 = none, 3 = highest). */
+export function clampPriority(value) {
+  return Math.min(3, Math.max(0, Math.round(Number(value) || 0)));
+}
+
+/** Validated label name (trimmed, 1-24 chars, letters/digits/- only) or null. */
+function normaliseLabelName(name) {
+  const trimmed = String(name ?? '').trim();
+  if (trimmed.length < 1 || trimmed.length > 24) return null;
+  if (!LABEL_NAME_RE.test(trimmed)) return null;
+  return trimmed;
+}
+
+/** Palette colour or the fallback blue. */
+function normaliseLabelColor(color) {
+  const value = String(color ?? '').trim();
+  return LABEL_COLORS.includes(value) ? value : FALLBACK_LABEL_COLOR;
+}
+
+/** Unique, ascending label ids that exist in the registry. */
+function sanitiseLabelIds(db, ids) {
+  const out = new Set();
+  for (const raw of Array.isArray(ids) ? ids : []) {
+    const id = Number(raw);
+    if (db.labelsById.has(id)) out.add(id);
+  }
+  return [...out].sort((a, b) => a - b);
+}
+
+function nextNoteSortOrder(db) {
+  return db.notes.reduce((max, note) => Math.max(max, Number(note.sortOrder) || 0), -1) + 1;
+}
+
+/** Return the project's note, creating it (and project.noteId) when missing. */
+function ensureProjectNote(db, project, at) {
+  if (project.noteId) {
+    const existing = db.notesById.get(project.noteId);
+    if (existing) return existing;
+  }
+  const note = {
+    id: nextId(),
+    title: project.name,
+    projectId: project.id,
+    sortOrder: nextNoteSortOrder(db),
+    createdAt: at,
+    updatedAt: at,
+  };
+  db.notes.push(note);
+  project.noteId = note.id;
+  project.updatedAt = at;
+  return note;
+}
+
+/** Remove the given ids from every ticket and note row (label deletion). */
+function stripLabelIds(db, removedIds, at) {
+  const gone = new Set(removedIds.map(Number));
+  const touchedNotes = new Set();
+  for (const ticket of db.tickets) {
+    if (!Array.isArray(ticket.labelIds) || !ticket.labelIds.some((id) => gone.has(id))) continue;
+    ticket.labelIds = ticket.labelIds.filter((id) => !gone.has(id));
+    ticket.updatedAt = at;
+    const row = ticket.noteRowId ? db.noteRows.find((r) => r.id === ticket.noteRowId) : null;
+    if (row) {
+      row.labelIds = (row.labelIds || []).filter((id) => !gone.has(id));
+      row.updatedAt = at;
+      touchedNotes.add(row.noteId);
+    }
+  }
+  for (const row of db.noteRows) {
+    if (!Array.isArray(row.labelIds) || !row.labelIds.some((id) => gone.has(id))) continue;
+    row.labelIds = row.labelIds.filter((id) => !gone.has(id));
+    row.updatedAt = at;
+    touchedNotes.add(row.noteId);
+  }
+  for (const noteId of touchedNotes) {
+    const note = db.notesById.get(noteId);
+    if (note) note.updatedAt = at;
+  }
+}
+
 // ---------------------------------------------------------------- projects
 // Business rules for the project/ticket/note feature are documented in
 // docs/PROJECTS_V2.md; keep them in sync with the Android AppRepository.
@@ -811,7 +908,9 @@ function appendNoteRowForTicket(db, project, ticket) {
     done: ticket.done,
     order: nextRowOrder(db, note.id),
     ticketId: ticket.id,
-    createdAt: at,
+    priority: clampPriority(ticket.priority),
+    labelIds: [...(ticket.labelIds || [])],
+    createdAt: ticket.createdAt || at,
     updatedAt: at,
   };
   db.noteRows.push(row);
@@ -843,7 +942,14 @@ export function createProject(draft = {}) {
       updatedAt: at,
     };
     db.projects.push(project);
-    db.notes.push({ id: noteId, title: name, projectId: project.id, createdAt: at, updatedAt: at });
+    db.notes.push({
+      id: noteId,
+      title: name,
+      projectId: project.id,
+      sortOrder: nextNoteSortOrder(db),
+      createdAt: at,
+      updatedAt: at,
+    });
     createdId = project.id;
   });
   return createdId;
@@ -938,6 +1044,8 @@ export function createTicket(projectId, draft = {}) {
       order: nextOrderForStatus(db, project.id, statusId),
       done: Boolean(draft.done),
       noteRowId: null,
+      priority: clampPriority(draft.priority),
+      labelIds: sanitiseLabelIds(db, draft.labelIds),
       createdAt: at,
       updatedAt: at,
     };
@@ -962,6 +1070,25 @@ export function updateTicket(id, patch = {}) {
     }
     if (patch.description != null) { ticket.description = String(patch.description).trim(); changed = true; }
     if (patch.done != null) { ticket.done = Boolean(patch.done); changed = true; }
+    if (patch.priority != null) {
+      const priority = clampPriority(patch.priority);
+      if (priority !== ticket.priority) { ticket.priority = priority; changed = true; }
+    }
+    if (patch.labelIds != null) {
+      const labelIds = sanitiseLabelIds(db, patch.labelIds);
+      if (labelIds.join(',') !== (ticket.labelIds || []).join(',')) {
+        ticket.labelIds = labelIds;
+        changed = true;
+      }
+    }
+    // createdAt is only ever set by an explicit edit (> 0).
+    if (patch.createdAt != null) {
+      const createdAt = Number(patch.createdAt);
+      if (Number.isFinite(createdAt) && createdAt > 0) {
+        ticket.createdAt = createdAt;
+        changed = true;
+      }
+    }
     if (patch.statusId != null && project) {
       const statusId = validStatusId(project, patch.statusId);
       if (statusId !== ticket.statusId) {
@@ -978,6 +1105,9 @@ export function updateTicket(id, patch = {}) {
       row.text = ticket.title;
       row.details = ticket.description || '';
       row.done = ticket.done;
+      row.priority = clampPriority(ticket.priority);
+      row.labelIds = [...(ticket.labelIds || [])];
+      row.createdAt = ticket.createdAt;
       row.updatedAt = at;
     }
   });
@@ -999,6 +1129,113 @@ export function deleteTicket(id) {
   });
 }
 
+/** Move a ticket (and its mirrored row) into another project / status (rule 15). */
+export function moveTicketToProject(ticketId, targetProjectId, targetStatusId = null) {
+  const ticketKey = Number(ticketId);
+  const projectKey = Number(targetProjectId);
+  let result = -1;
+  mutateManagement((db) => {
+    const ticket = db.tickets.find((t) => t.id === ticketKey);
+    const target = db.projectsById.get(projectKey);
+    if (!ticket || !target) return;
+    const at = timestamp();
+    ticket.projectId = target.id;
+    ticket.statusId = targetStatusId == null
+      ? validStatusId(target, null)
+      : validStatusId(target, targetStatusId);
+    // Appended to the end of the target column (the ticket itself is excluded).
+    const column = db.tickets.filter(
+      (t) => t.id !== ticket.id && t.projectId === target.id && t.statusId === ticket.statusId,
+    );
+    ticket.order = column.reduce((max, t) => Math.max(max, t.order), -1) + 1;
+    ticket.updatedAt = at;
+
+    let row = ticket.noteRowId ? db.noteRows.find((r) => r.id === ticket.noteRowId) : null;
+    if (row) {
+      const targetNote = ensureProjectNote(db, target, at);
+      const sourceNote = db.notesById.get(row.noteId);
+      row.noteId = targetNote.id;
+      row.order = nextRowOrder(db, targetNote.id);
+      row.updatedAt = at;
+      targetNote.updatedAt = at;
+      if (sourceNote && sourceNote.id !== targetNote.id) sourceNote.updatedAt = at;
+    } else if (target.noteId) {
+      // No row yet but the target has a note: create the mirrored row now.
+      const targetNote = db.notesById.get(target.noteId);
+      if (targetNote) {
+        const created = {
+          id: nextId(),
+          noteId: targetNote.id,
+          text: ticket.title,
+          details: ticket.description || '',
+          done: ticket.done,
+          order: nextRowOrder(db, targetNote.id),
+          ticketId: ticket.id,
+          priority: clampPriority(ticket.priority),
+          labelIds: [...(ticket.labelIds || [])],
+          createdAt: ticket.createdAt,
+          updatedAt: at,
+        };
+        db.noteRows.push(created);
+        ticket.noteRowId = created.id;
+        targetNote.updatedAt = at;
+      }
+    }
+    result = ticket.id;
+  });
+  return result;
+}
+
+/** Clone a ticket into another project with a fresh mirrored row (rule 16). */
+export function cloneTicketToProject(ticketId, targetProjectId, targetStatusId = null) {
+  const ticketKey = Number(ticketId);
+  const projectKey = Number(targetProjectId);
+  let createdId = -1;
+  mutateManagement((db) => {
+    const source = db.tickets.find((t) => t.id === ticketKey);
+    const target = db.projectsById.get(projectKey);
+    if (!source || !target) return;
+    const at = timestamp();
+    const statusId = targetStatusId == null
+      ? validStatusId(target, null)
+      : validStatusId(target, targetStatusId);
+    const copy = {
+      id: nextId(),
+      projectId: target.id,
+      title: source.title,
+      description: source.description || '',
+      statusId,
+      order: nextOrderForStatus(db, target.id, statusId),
+      done: Boolean(source.done),
+      noteRowId: null,
+      priority: clampPriority(source.priority),
+      labelIds: sanitiseLabelIds(db, source.labelIds),
+      createdAt: at,
+      updatedAt: at,
+    };
+    db.tickets.push(copy);
+    const targetNote = ensureProjectNote(db, target, at);
+    const row = {
+      id: nextId(),
+      noteId: targetNote.id,
+      text: copy.title,
+      details: copy.description,
+      done: copy.done,
+      order: nextRowOrder(db, targetNote.id),
+      ticketId: copy.id,
+      priority: copy.priority,
+      labelIds: [...copy.labelIds],
+      createdAt: at,
+      updatedAt: at,
+    };
+    db.noteRows.push(row);
+    copy.noteRowId = row.id;
+    targetNote.updatedAt = at;
+    createdId = copy.id;
+  });
+  return createdId;
+}
+
 // -------------------------------------------------------------------- notes
 
 export function createNote(draft = {}) {
@@ -1009,6 +1246,7 @@ export function createNote(draft = {}) {
       id: nextId(),
       title: (draft.title || 'Untitled note').trim() || 'Untitled note',
       projectId: null,
+      sortOrder: nextNoteSortOrder(db),
       createdAt: at,
       updatedAt: at,
     };
@@ -1066,6 +1304,8 @@ export function addNoteRow(noteId, text = '', details = '') {
       done: false,
       order: nextRowOrder(db, note.id),
       ticketId: null,
+      priority: 0,
+      labelIds: [],
       createdAt: at,
       updatedAt: at,
     };
@@ -1084,6 +1324,8 @@ export function addNoteRow(noteId, text = '', details = '') {
           order: nextOrderForStatus(db, project.id, statusId),
           done: false,
           noteRowId: row.id,
+          priority: 0,
+          labelIds: [],
           createdAt: at,
           updatedAt: at,
         };
@@ -1110,6 +1352,24 @@ export function updateNoteRow(id, patch = {}) {
     if (patch.text != null) { row.text = String(patch.text); changed = true; }
     if (patch.details != null) { row.details = String(patch.details); changed = true; }
     if (patch.done != null) { row.done = Boolean(patch.done); changed = true; }
+    if (patch.priority != null) {
+      const priority = clampPriority(patch.priority);
+      if (priority !== row.priority) { row.priority = priority; changed = true; }
+    }
+    if (patch.labelIds != null) {
+      const labelIds = sanitiseLabelIds(db, patch.labelIds);
+      if (labelIds.join(',') !== (row.labelIds || []).join(',')) {
+        row.labelIds = labelIds;
+        changed = true;
+      }
+    }
+    if (patch.createdAt != null) {
+      const createdAt = Number(patch.createdAt);
+      if (Number.isFinite(createdAt) && createdAt > 0) {
+        row.createdAt = createdAt;
+        changed = true;
+      }
+    }
     if (patch.order != null) { row.order = Number(patch.order); changed = true; }
     if (!changed) return;
     row.updatedAt = at;
@@ -1121,6 +1381,9 @@ export function updateNoteRow(id, patch = {}) {
         if (patch.text != null) ticket.title = row.text.trim() || 'Task';
         if (patch.details != null) ticket.description = row.details;
         if (patch.done != null) ticket.done = row.done;
+        if (patch.priority != null) ticket.priority = clampPriority(row.priority);
+        if (patch.labelIds != null) ticket.labelIds = [...(row.labelIds || [])];
+        if (patch.createdAt != null && Number(patch.createdAt) > 0) ticket.createdAt = row.createdAt;
         ticket.updatedAt = at;
       }
     }
@@ -1160,14 +1423,7 @@ export function moveNoteRowsToProject(noteId, projectId, rowIds) {
     const at = timestamp();
 
     // Make sure the project has a note document to receive the rows.
-    let target = project.noteId ? db.notesById.get(project.noteId) : null;
-    if (!target) {
-      const noteId = nextId();
-      target = { id: noteId, title: project.name, projectId: project.id, createdAt: at, updatedAt: at };
-      db.notes.push(target);
-      project.noteId = noteId;
-      project.updatedAt = at;
-    }
+    const target = ensureProjectNote(db, project, at);
 
     for (const row of selected) {
       row.noteId = target.id;
@@ -1184,6 +1440,8 @@ export function moveNoteRowsToProject(noteId, projectId, rowIds) {
           order: nextOrderForStatus(db, project.id, statusId),
           done: row.done,
           noteRowId: row.id,
+          priority: clampPriority(row.priority),
+          labelIds: [...(row.labelIds || [])],
           createdAt: at,
           updatedAt: at,
         };
@@ -1209,6 +1467,123 @@ export function moveNoteToProject(noteId, projectId) {
     .filter((r) => String(r.text || '').trim())
     .map((r) => r.id);
   moveNoteRowsToProject(noteId, projectId, rows);
+}
+
+// ------------------------------------------------------------------- labels
+
+/** Create (or reuse, by exact case-sensitive name) a label; -1 when invalid. */
+export function createLabel(name, color) {
+  const clean = normaliseLabelName(name);
+  if (!clean) return -1;
+  let labelId = -1;
+  mutateManagement((db) => {
+    const existing = db.labels.find((l) => l.name === clean);
+    if (existing) {
+      labelId = existing.id;
+      return;
+    }
+    const at = timestamp();
+    const label = {
+      id: nextId(),
+      name: clean,
+      color: normaliseLabelColor(color),
+      createdAt: at,
+      updatedAt: at,
+    };
+    db.labels.push(label);
+    labelId = label.id;
+  });
+  return labelId;
+}
+
+/** Rename/recolour a label (ids are stable). Invalid name or duplicate -> false. */
+export function updateLabel(id, patch = {}) {
+  const labelId = Number(id);
+  let updated = false;
+  mutateManagement((db) => {
+    const label = db.labelsById.get(labelId);
+    if (!label) return;
+    let name = label.name;
+    if (patch.name != null) {
+      const clean = normaliseLabelName(patch.name);
+      if (!clean) return;
+      if (db.labels.some((l) => l.id !== labelId && l.name === clean)) return;
+      name = clean;
+    }
+    const color = patch.color != null ? normaliseLabelColor(patch.color) : label.color;
+    label.name = name;
+    label.color = color;
+    label.updatedAt = timestamp();
+    updated = true;
+  });
+  return updated;
+}
+
+/** Delete a label from the registry and from every ticket / note row. */
+export function deleteLabel(id) {
+  const labelId = Number(id);
+  mutateManagement((db) => {
+    if (!db.labelsById.has(labelId)) return;
+    db.labels = db.labels.filter((l) => l.id !== labelId);
+    stripLabelIds(db, [labelId], timestamp());
+  });
+}
+
+/** Labels of a ticket, in id order (unknown ids ignored). */
+export function labelsForTicket(ticket) {
+  const ids = Array.isArray(ticket?.labelIds) ? ticket.labelIds : [];
+  return ids.map((id) => store.db.labelsById.get(Number(id))).filter(Boolean);
+}
+
+// -------------------------------------------------------- status templates
+
+/** Upsert a saved status template by trimmed case-sensitive name; -1 when invalid. */
+export function saveStatusTemplate(name, statusNames) {
+  const clean = String(name ?? '').trim();
+  const statuses = (Array.isArray(statusNames) ? statusNames : [])
+    .map((s) => String(s ?? '').trim())
+    .filter(Boolean);
+  if (!clean || !statuses.length) return -1;
+  let templateId = -1;
+  mutateManagement((db) => {
+    const at = timestamp();
+    const existing = db.statusTemplates.find((t) => t.name === clean);
+    if (existing) {
+      existing.statuses = statuses;
+      existing.updatedAt = at;
+      templateId = existing.id;
+      return;
+    }
+    const template = {
+      id: nextId(),
+      name: clean,
+      statuses,
+      createdAt: at,
+      updatedAt: at,
+    };
+    db.statusTemplates.push(template);
+    templateId = template.id;
+  });
+  return templateId;
+}
+
+export function deleteStatusTemplate(id) {
+  const templateId = Number(id);
+  mutateManagement((db) => {
+    db.statusTemplates = db.statusTemplates.filter((t) => t.id !== templateId);
+  });
+}
+
+// ------------------------------------------------------------------- notes
+// (manual ordering lives in note.sortOrder; reordering never bumps updatedAt)
+
+export function reorderNotes(orderedIds) {
+  mutateManagement((db) => {
+    (orderedIds || []).forEach((id, index) => {
+      const note = db.notesById.get(Number(id));
+      if (note) note.sortOrder = index;
+    });
+  });
 }
 
 // --------------------------------------------------------------- selectors
@@ -1238,6 +1613,62 @@ export function noteRows(noteId) {
   return store.db.noteRowsByNote.get(Number(noteId)) || [];
 }
 
+/** Union of the label ids used by a note's (non-blank) rows. */
+export function noteLabelIds(noteId) {
+  const ids = new Set();
+  for (const row of noteRows(noteId)) {
+    for (const id of row.labelIds || []) {
+      if (store.db.labelsById.has(Number(id))) ids.add(Number(id));
+    }
+  }
+  return ids;
+}
+
+/** Project activity = max(project.updatedAt, its note's updatedAt, newest ticket). */
+export function projectLastActivityAt(project) {
+  if (!project) return 0;
+  let at = Number(project.updatedAt) || 0;
+  if (project.noteId) {
+    const note = store.db.notesById.get(Number(project.noteId));
+    if (note) at = Math.max(at, Number(note.updatedAt) || 0);
+  }
+  for (const ticket of store.db.tickets) {
+    if (ticket.projectId !== project.id) continue;
+    at = Math.max(at, Number(ticket.updatedAt) || 0);
+  }
+  return at;
+}
+
+const FILTER_ALL = 'ALL';
+const FILTER_STANDALONE = 'STANDALONE';
+const FILTER_PROJECT = 'PROJECT';
+
+/**
+ * Notes search/filter selector: case-insensitive query over the note title, its
+ * rows' text and its project name; All/Standalone/Project filter; label ids are
+ * an OR match against the note rows' labels.
+ */
+export function noteMatchesQuery(note, options = {}) {
+  const { query = '', filter = FILTER_ALL, labelIds = [] } = options || {};
+  if (!note) return false;
+  const kind = String(filter || FILTER_ALL).toUpperCase();
+  if (kind === FILTER_STANDALONE && note.projectId != null) return false;
+  if (kind === FILTER_PROJECT && note.projectId == null) return false;
+
+  const wanted = (Array.isArray(labelIds) ? labelIds : []).map(Number).filter((id) => Number.isFinite(id));
+  if (wanted.length) {
+    const own = noteLabelIds(note.id);
+    if (!wanted.some((id) => own.has(id))) return false;
+  }
+
+  const needle = String(query || '').trim().toLowerCase();
+  if (!needle) return true;
+  if (String(note.title || '').toLowerCase().includes(needle)) return true;
+  if (noteRows(note.id).some((row) => String(row.text || '').toLowerCase().includes(needle))) return true;
+  const project = note.projectId != null ? store.db.projectsById.get(Number(note.projectId)) : null;
+  return Boolean(project && String(project.name || '').toLowerCase().includes(needle));
+}
+
 // ------------------------------------------------------------ domain actions
 
 /** Clear all hobby data (management untouched). */
@@ -1264,6 +1695,8 @@ export function clearManagementData() {
     db.tickets = [];
     db.notes = [];
     db.noteRows = [];
+    db.labels = [];
+    db.statusTemplates = [];
   });
 }
 
@@ -1296,5 +1729,7 @@ export function importManagementData(data) {
     db.tickets = parsed.tickets;
     db.notes = parsed.notes;
     db.noteRows = parsed.noteRows;
+    db.labels = parsed.labels;
+    db.statusTemplates = parsed.statusTemplates;
   });
 }

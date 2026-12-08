@@ -2,9 +2,9 @@
 
 import { h } from '../dom.js';
 import { icon } from '../icons.js';
-import { relativeTime } from '../dates.js';
+import { datetimeLabel, relativeTime } from '../dates.js';
 import { header } from '../components.js';
-import { noteProgress, statusCounts, store } from '../store.js';
+import { noteProgress, projectLastActivityAt, statusCounts, store } from '../store.js';
 import { openProjectEditor } from '../project-dialogs.js';
 import { navigate } from '../router.js';
 
@@ -13,6 +13,7 @@ function projectCard(project) {
   const tickets = store.db.tickets.filter((t) => t.projectId === project.id);
   const note = project.noteId ? store.db.notesById.get(project.noteId) : null;
   const progress = note ? noteProgress(note.id) : { done: 0, total: 0 };
+  const lastActivity = projectLastActivityAt(project);
   return h('button', {
     class: 'card project-card',
     onclick: () => navigate(`/projects/${project.id}`),
@@ -27,6 +28,7 @@ function projectCard(project) {
       class: 'status-chip',
       text: `${status.name} ${counts.get(status.id) || 0}`,
     }))),
+    h('span', { class: 'project-last-edited', title: datetimeLabel(lastActivity), text: `edited ${relativeTime(lastActivity)}` }),
     note
       ? h('span', { class: 'project-note-line', text: `📝 Note · ${progress.done}/${progress.total} done · ${relativeTime(note.updatedAt || note.createdAt)}` })
       : null),
@@ -35,9 +37,10 @@ function projectCard(project) {
 }
 
 export function projectsScreen() {
+  // Ordered by last activity (newest first): max(project, its note, newest ticket).
   const projects = [...store.db.projects]
     .filter((p) => !p.archived)
-    .sort((a, b) => (a.createdAt - b.createdAt) || (a.id - b.id));
+    .sort((a, b) => (projectLastActivityAt(b) - projectLastActivityAt(a)) || (b.id - a.id));
 
   const node = h('div', null,
     header({

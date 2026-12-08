@@ -12,7 +12,7 @@ import {
 } from './logic.js';
 import {
   addSession, adjustAmount, removeSession, setCheckIn, setHobbyComment,
-  toggleCheck, toggleSubtask, unlogSession,
+  store, toggleCheck, toggleSubtask, unlogSession,
 } from './store.js';
 import { openCommonSelectionDialog } from './day-dialogs.js';
 import { navigate } from './router.js';
@@ -345,6 +345,56 @@ export function challengeHeading(db) {
   const streak = globalDayStreak(db);
   // Non-breaking spaces keep the date and streak readable when the line wraps.
   return `Day ${day} of 90 · 🔥 ${streak}-day\u00A0streak · started\u00A0${db.challengeStart}`;
+}
+
+// ------------------------------------------------- v12 labels and priority
+// Shared chips/badges for tickets, note rows, the board label filter and the
+// dialog label picker (docs/PROJECTS_V2.md rules 12-13).
+
+const FALLBACK_LABEL_COLOR = '#2563EB';
+const LABEL_COLOR_RE = /^#[0-9a-f]{6}$/i;
+
+/** A readable foreground for a label colour (dark text on light colours). */
+function readableOnColor(hex) {
+  const value = parseInt(hex.slice(1), 16);
+  const r = (value >> 16) & 255;
+  const g = (value >> 8) & 255;
+  const b = value & 255;
+  const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+  return luminance > 0.62 ? '#0f172a' : '#ffffff';
+}
+
+/** A small coloured label chip for one label record. */
+export function labelChip(label) {
+  if (!label) return null;
+  const color = LABEL_COLOR_RE.test(label.color || '') ? label.color : FALLBACK_LABEL_COLOR;
+  return h('span', {
+    class: 'label-chip',
+    style: { background: color, color: readableOnColor(color) },
+    title: label.name,
+    text: label.name,
+  });
+}
+
+/** The labels of a record (`labelIds`) as coloured chips (unknown ids ignored). */
+export function labelChips(labelIds) {
+  const ids = Array.isArray(labelIds) ? labelIds : [];
+  return ids
+    .map((id) => store.db.labelsById?.get(Number(id)))
+    .filter(Boolean)
+    .map((label) => labelChip(label));
+}
+
+/** Small `P1`/`P2`/`P3` badge; null for priority 0 (none). */
+export function priorityBadge(priority) {
+  const value = Math.min(3, Math.max(0, Math.round(Number(priority) || 0)));
+  if (!value) return null;
+  const hint = value === 3 ? 'highest' : value === 1 ? 'low' : 'medium';
+  return h('span', {
+    class: `priority-badge p${value}`,
+    title: `Priority ${value} — ${hint}`,
+    text: `P${value}`,
+  });
 }
 
 export { greeting, navigate };
