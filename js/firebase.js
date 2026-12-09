@@ -1,9 +1,26 @@
-// Firebase bootstrap: Google sign-in and the bidirectional snapshot sync.
+// Firebase bootstrap: Google sign-in, the bidirectional snapshot sync and the
+// versioned backup layer (docs/SYNC_V2.md "Backups").
 //
-// Sync V2 (docs/SYNC_V2.md): both the web client and the Android app read and
-// write `users/{uid}/sync/main` inside a Firestore transaction using a
-// three-way merge (base, local, remote). Web writes land immediately; the phone
-// pulls them on app open / resume / periodic sync.
+// Sync V2: both the web client and the Android app read and write
+// `users/{uid}/sync/main` and `users/{uid}/sync/management` inside a Firestore
+// transaction using a three-way merge (base, local, remote). Web writes land
+// immediately; the phone pulls them on app open / resume / periodic sync.
+//
+// Backups are additive. Every content-changing write first stores the previous
+// remote snapshot in `users/{uid}/backups_hobbies|backups_management/{versionId}`
+// and updates the retention manifest `users/{uid}/backup_meta/manifest` inside
+// the same transaction, so the backup and the write are atomic. The live
+// document format and the merge rules are unchanged.
+//
+// NOTE: `users/{uid}/backup_meta` (as named in the design doc) is a collection
+// path in Firestore — a manifest needs a document path, so the agreed manifest
+// document is `users/{uid}/backup_meta/manifest` (shared with Android).
+//
+// Rollout fallback: if the deployed Firestore rules do not allow the backup
+// paths yet (PERMISSION_DENIED), the client probes `backup_meta` once and then
+// keeps syncing through the legacy path — the transaction never reads/writes
+// backup documents, the safety guard still runs, and Settings shows a
+// non-blocking warning until the rules are published.
 
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-app.js';
 import {
@@ -11,11 +28,31 @@ import {
   getRedirectResult, signOut, setPersistence, browserLocalPersistence,
 } from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-auth.js';
 import {
-  getFirestore, doc, onSnapshot, getDoc, runTransaction,
+  getFirestore, doc, onSnapshot, getDoc, runTransaction, writeBatch,
 } from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-firestore.js';
 
-import { firebaseConfig } from './config.js';
-import { canon, DOMAINS, EMPTY_WIRE, mergeThreeWay, snapshotBytes } from './snapshot.js';
+import { firebaseConfig, SNAPSHOT_SCHEMA } from './config.js';
+import {
+  DOMAINS, snapshotBytes,
+  BACKUP_DOC_MAX_BYTES, BACKUP_REASONS, backupCollectionName, backupHash,
+  domainRecordCount, guardBlockMessage, normaliseBackupManifest,
+  planBackupWrite, planMergeWrite, readDomainManifest, validateBackupForRestore,
+  withDomainManifest,
+} from './snapshot.js';
+
+// Manifest document path (see the note above; shared with Android).
+const BACKUP_META_COLLECTION = 'backup_meta';
+const BACKUP_META_DOC_ID = 'manifest';
+
+export const BACKUP_RULES_MESSAGE = 'Cloud backups need the updated Firestore rules. Publish firestore.rules (backup_meta and backups_* paths), then try again.';
+const BACKUP_RULES_ERROR_CODE = 'backup-rules-missing';
+
+const MAIN_DOC_MAX_BYTES = 900 * 1024;
+const CLEANUP_BATCH_SIZE = 400;
+// A user action (import/clear) marks the next write as an explicit destructive
+// write; the bypass is one-shot and only valid for a couple of minutes (the UI
+// flushes the write immediately).
+const WRITE_OVERRIDE_TTL_MS = 2 * 60 * 1000;
 
 let app = null;
 let auth = null;
@@ -23,11 +60,17 @@ let firestore = null;
 let unsubMain = null;
 let unsubManagement = null;
 
+/** domain -> { reason, forceBackup, until } for explicit destructive writes. */
+const writeOverrides = new Map();
+
 export function initFirebase() {
   app = initializeApp(firebaseConfig);
   auth = getAuth(app);
   firestore = getFirestore(app);
   setPersistence(auth, browserLocalPersistence).catch(() => {});
+  backupAccessAvailable = false;
+  backupAccessUid = '';
+  backupAccessProbe = null;
   return { app, auth, firestore };
 }
 
@@ -101,30 +144,290 @@ export function watch({ onUser, onHobbySnapshot, onManagementSnapshot, onError }
   });
 }
 
-function sameData(a, b) {
-  const strip = (snap) => (snap ? { ...snap, updatedAt: 0, isMain: false } : {});
-  return canon(strip(a)) === canon(strip(b));
+// ------------------------------------------------------------------ refs
+
+function mainDocRef(uid, docName) {
+  return doc(firestore, 'users', uid, 'sync', docName);
+}
+
+function backupMetaRef(uid) {
+  return doc(firestore, 'users', uid, BACKUP_META_COLLECTION, BACKUP_META_DOC_ID);
+}
+
+function backupDocRef(uid, domain, versionId) {
+  return doc(firestore, 'users', uid, backupCollectionName(domain), versionId);
+}
+
+function docNameForDomain(domain) {
+  return domain === DOMAINS.MANAGEMENT ? 'management' : 'main';
+}
+
+// ----------------------------------------------------------------- errors
+
+export function isSyncGuardError(err) {
+  return Boolean(err && err.code === 'sync-guard');
+}
+
+export function isBackupTooLargeError(err) {
+  return Boolean(err && err.code === 'backup-too-large');
+}
+
+function makeSyncGuardError(guard, { backupsAvailable = true } = {}) {
+  const err = new Error(guardBlockMessage(guard, { backupsAvailable }));
+  err.name = 'SyncGuardError';
+  err.code = 'sync-guard';
+  err.guard = guard;
+  return err;
+}
+
+function isPermissionDeniedError(err) {
+  const code = err?.code || '';
+  return code === 'permission-denied'
+    || code === 'firestore/permission-denied'
+    || /missing or insufficient permissions|permission.denied/i.test(err?.message || '');
+}
+
+/** Friendly "rules not deployed yet" error used by the backup APIs. */
+export function isBackupRulesError(err) {
+  return Boolean(err && err.code === BACKUP_RULES_ERROR_CODE);
+}
+
+function makeBackupRulesError(cause) {
+  const err = new Error(BACKUP_RULES_MESSAGE);
+  err.name = 'BackupRulesMissingError';
+  err.code = BACKUP_RULES_ERROR_CODE;
+  err.cause = cause;
+  return err;
+}
+
+/** Run a backup API call, translating PERMISSION_DENIED into the rules message. */
+async function withBackupRulesError(fn) {
+  try {
+    return await fn();
+  } catch (err) {
+    if (isPermissionDeniedError(err)) throw makeBackupRulesError(err);
+    throw err;
+  }
+}
+
+// Backup-access probe: positive result cached per session; a PERMISSION_DENIED
+// is deliberately NOT cached so the next sync retries (rules may be deployed).
+let backupAccessAvailable = false;
+let backupAccessUid = '';
+let backupAccessProbe = null;
+
+/**
+ * Probe whether the deployed Firestore rules allow the backup paths (one
+ * read of `backup_meta/manifest`). Returns true when available, false on
+ * PERMISSION_DENIED. Other errors are rethrown so a transient network problem
+ * is never mistaken for "rules missing".
+ */
+export async function probeBackupAccess(uid) {
+  if (!uid) return false;
+  if (backupAccessUid !== uid) {
+    backupAccessUid = uid;
+    backupAccessAvailable = false;
+    backupAccessProbe = null;
+  }
+  if (backupAccessAvailable) return true;
+  if (backupAccessProbe) return backupAccessProbe;
+  backupAccessProbe = (async () => {
+    try {
+      await getDoc(backupMetaRef(uid));
+      backupAccessAvailable = true;
+      return true;
+    } catch (err) {
+      if (isPermissionDeniedError(err)) return false; // retried by the next sync
+      throw err;
+    } finally {
+      backupAccessProbe = null;
+    }
+  })();
+  return backupAccessProbe;
+}
+
+/** Non-blocking status for Settings: { available: true|false|null, message }. */
+export async function checkBackupAccess(uid) {
+  try {
+    const available = await probeBackupAccess(uid);
+    return available
+      ? { available: true, message: '' }
+      : { available: false, message: BACKUP_RULES_MESSAGE };
+  } catch (err) {
+    return { available: null, message: `Could not check cloud backup access: ${err?.message || err}` };
+  }
+}
+
+function makeBackupTooLargeError(bytes) {
+  const err = new Error(
+    `Backup snapshot is ~${Math.round(bytes / 1024)} KB, over the ${Math.round(BACKUP_DOC_MAX_BYTES / 1024)} KB safety budget. `
+    + 'The sync was aborted and nothing was changed — prune old data before syncing again.',
+  );
+  err.name = 'BackupTooLargeError';
+  err.code = 'backup-too-large';
+  err.bytes = bytes;
+  return err;
+}
+
+function makeSnapshotTooLargeError(bytes) {
+  const err = new Error(`Snapshot is ~${Math.round(bytes / 1024)} KB, close to Firestore's 1 MiB document limit. Prune old data or move to per-record documents.`);
+  err.name = 'SnapshotTooLargeError';
+  err.code = 'snapshot-too-large';
+  err.bytes = bytes;
+  return err;
+}
+
+// ------------------------------------------------- explicit write bypass
+
+/**
+ * Mark the next write of `domain` as an explicit destructive action (import,
+ * clear, restore-to-local). The sync transaction then skips the safety guard
+ * and, when `forceBackup`, forces a backup of the previous remote with `reason`.
+ * Strictly one-shot: the next transaction consumes it (the Settings UI flushes
+ * the pending write immediately so an ordinary edit cannot use it).
+ */
+export function bypassNextWrite(domain, { reason = BACKUP_REASONS.PRE_IMPORT, forceBackup = true } = {}) {
+  writeOverrides.set(domain, {
+    reason,
+    forceBackup: Boolean(forceBackup),
+    until: Date.now() + WRITE_OVERRIDE_TTL_MS,
+  });
+}
+
+/** True when a one-shot destructive-write bypass is pending for `domain`. */
+export function hasWriteOverride(domain) {
+  const override = writeOverrides.get(domain);
+  if (!override) return false;
+  if (Date.now() > override.until) { writeOverrides.delete(domain); return false; }
+  return true;
+}
+
+function takeWriteOverride(domain) {
+  const override = writeOverrides.get(domain);
+  if (!override) return null;
+  writeOverrides.delete(domain);
+  if (Date.now() > override.until) return null;
+  return override;
+}
+
+// ------------------------------------------------------- post-commit cleanup
+
+/** Delete pruned backup documents after the transaction; failures only log. */
+async function cleanupBackupDocs(uid, domain, prunedIds) {
+  if (!Array.isArray(prunedIds) || prunedIds.length === 0) return;
+  try {
+    for (let i = 0; i < prunedIds.length; i += CLEANUP_BATCH_SIZE) {
+      const batch = writeBatch(firestore);
+      for (const id of prunedIds.slice(i, i + CLEANUP_BATCH_SIZE)) {
+        batch.delete(backupDocRef(uid, domain, id));
+      }
+      await batch.commit();
+    }
+  } catch (err) {
+    // Cleanup must never fail a sync; the manifest already stopped referencing
+    // these documents and they are simply retried on a later transaction.
+    console.warn(`Backup cleanup for ${domain} failed (ignored): ${err?.message || err}`);
+  }
+}
+
+// --------------------------------------------------------------- sync write
+
+function fatalToError(fatal) {
+  if (fatal?.code === 'backup-too-large') return makeBackupTooLargeError(fatal.bytes);
+  return makeSnapshotTooLargeError(fatal?.bytes);
 }
 
 /**
- * Transactional three-way merge + write for one sync domain.
+ * One merge/write transaction. `backupsEnabled = false` is the rules-missing
+ * rollout fallback: the transaction reads only the live document (no
+ * backup_meta read and no backup_* writes) while the safety guard still runs.
+ */
+async function runMergeWriteTransaction(uid, docName, domain, base, local, { override, backupsEnabled }) {
+  return runTransaction(firestore, async (tx) => {
+    const mainRef = mainDocRef(uid, docName);
+    const mainSnap = await tx.get(mainRef);
+    let metaRef = null;
+    let manifest = {};
+    if (backupsEnabled) {
+      metaRef = backupMetaRef(uid);
+      const metaSnap = await tx.get(metaRef);
+      manifest = metaSnap.exists() ? (metaSnap.data() || {}) : {};
+    }
+    const remote = mainSnap.exists() ? (mainSnap.data() || null) : null;
+
+    const plan = await planMergeWrite({
+      domain,
+      base,
+      local,
+      remote,
+      remoteExists: mainSnap.exists(),
+      manifest,
+      now: Date.now(),
+      override,
+      writer: 'web',
+      backupsEnabled,
+    });
+    if (plan.fatal) throw fatalToError(plan.fatal);
+    // The backup + manifest are committed atomically with the live write. A
+    // guard block deliberately writes them and skips the live document.
+    if (plan.backupDoc && metaRef) {
+      tx.set(backupDocRef(uid, domain, plan.backupId), plan.backupDoc);
+      tx.set(metaRef, plan.nextManifest);
+    }
+    if (plan.willWrite) tx.set(mainRef, plan.next);
+    return { next: plan.next, prunedIds: plan.prunedIds, blocked: plan.blocked, backupsEnabled };
+  });
+}
+
+/**
+ * Resolve whether backups can be used for this write. A transient probe error
+ * must not disable backups silently (or break sync): attempt the normal path
+ * and let the transaction report any real connectivity problem.
+ */
+async function resolveBackupsEnabled(uid) {
+  try {
+    return await probeBackupAccess(uid);
+  } catch (err) {
+    console.warn(`Backup access probe failed (${err?.message || err}); syncing without a fresh probe.`);
+    return true;
+  }
+}
+
+/**
+ * Transactional three-way merge + write for one sync domain, guarded by the
+ * safety checks and preceded by a versioned backup of the previous remote.
  * Returns the snapshot that ended up in Firestore; the caller adopts it as its
  * new local copy and base.
+ *
+ * The policy itself (merge, guard, backup due/retention) lives in the pure
+ * `planMergeWrite()` helper in snapshot.js; this function only performs the
+ * Firestore reads/writes inside one transaction. If the backup probe says the
+ * rules are not deployed yet, the write is retried without any backup access so
+ * sync keeps working until the rules are published.
  */
 async function mergeWriteDomain(uid, docName, domain, base, local) {
-  const ref = doc(firestore, 'users', uid, 'sync', docName);
-  return runTransaction(firestore, async (tx) => {
-    const snap = await tx.get(ref);
-    const remote = snap.exists() ? (snap.data() || EMPTY_WIRE) : EMPTY_WIRE;
-    const merged = mergeThreeWay(base || remote, local, remote, false, domain);
-    const next = { ...merged, updatedAt: Date.now(), isMain: false };
-    const bytes = snapshotBytes(next);
-    if (bytes > 900 * 1024) {
-      throw new Error(`Snapshot is ~${Math.round(bytes / 1024)} KB, close to Firestore's 1 MiB document limit. Prune old data or move to per-record documents.`);
+  const override = takeWriteOverride(domain);
+  const backupsEnabled = await resolveBackupsEnabled(uid);
+  let outcome;
+  if (backupsEnabled) {
+    try {
+      outcome = await runMergeWriteTransaction(uid, docName, domain, base, local, { override, backupsEnabled: true });
+    } catch (err) {
+      // Rules may have changed between the probe and the transaction (or the
+      // positive cache is stale). Retry once through the legacy path; the main
+      // write must never be blocked by a missing backup permission.
+      if (!isPermissionDeniedError(err)) throw err;
+      outcome = await runMergeWriteTransaction(uid, docName, domain, base, local, { override, backupsEnabled: false });
     }
-    if (!snap.exists() || !sameData(next, remote)) tx.set(ref, next);
-    return next;
-  });
+  } else {
+    outcome = await runMergeWriteTransaction(uid, docName, domain, base, local, { override, backupsEnabled: false });
+  }
+
+  await cleanupBackupDocs(uid, domain, outcome.prunedIds);
+  // A guard block committed its guard_block backup above (when backups are
+  // available) and did not touch the live document: surface a clear error.
+  if (outcome.blocked) throw makeSyncGuardError(outcome.blocked, { backupsAvailable: outcome.backupsEnabled });
+  return outcome.next;
 }
 
 /** Hobbies domain → sync/main. */
@@ -136,6 +439,144 @@ export function mergeWriteHobbies(uid, base, local) {
 export function mergeWriteManagement(uid, base, local) {
   return mergeWriteDomain(uid, 'management', DOMAINS.MANAGEMENT, base, local);
 }
+
+// --------------------------------------------------------------- backup API
+
+/** Read the retention manifest for one domain (no snapshot downloads). */
+export function listBackups(uid, domain) {
+  return withBackupRulesError(async () => {
+    const snap = await getDoc(backupMetaRef(uid));
+    return readDomainManifest(snap.exists() ? (snap.data() || {}) : {}, domain);
+  });
+}
+
+/** Read both domain manifests at once (Settings → Backups). */
+export function listBackupManifests(uid) {
+  return withBackupRulesError(async () => {
+    const snap = await getDoc(backupMetaRef(uid));
+    return normaliseBackupManifest(snap.exists() ? (snap.data() || {}) : {});
+  });
+}
+
+/** Fetch one backup document (for restore / export); null if it was pruned. */
+export function getBackup(uid, domain, versionId) {
+  if (!versionId) return Promise.resolve(null);
+  return withBackupRulesError(async () => {
+    const snap = await getDoc(backupDocRef(uid, domain, versionId));
+    return snap.exists() ? (snap.data() || null) : null;
+  });
+}
+
+/**
+ * Manual "Backup now": force a backup of the current remote snapshot. Skips
+ * creating a duplicate when the remote hash equals the last backed-up hash.
+ * Surfaces the friendly "rules missing" error when backup access is denied.
+ */
+export function backupNow(uid, domain, reason = BACKUP_REASONS.MANUAL) {
+  return withBackupRulesError(async () => {
+    const outcome = await runTransaction(firestore, async (tx) => {
+      const mainRef = mainDocRef(uid, docNameForDomain(domain));
+      const metaRef = backupMetaRef(uid);
+      const mainSnap = await tx.get(mainRef);
+      const metaSnap = await tx.get(metaRef);
+      const remote = mainSnap.exists() ? (mainSnap.data() || null) : null;
+      if (!remote) throw new Error('Nothing to back up yet — this domain has no synced data.');
+      if (domainRecordCount(domain, remote) === 0) throw new Error('Nothing to back up yet — this domain is empty.');
+      const manifest = metaSnap.exists() ? (metaSnap.data() || {}) : {};
+      const domainManifest = readDomainManifest(manifest, domain);
+      const now = Date.now();
+      const hash = await backupHash(remote);
+      const plan = planBackupWrite({
+        domain,
+        snapshot: remote,
+        domainManifest,
+        now,
+        force: true,
+        reason,
+        hash,
+        bytes: snapshotBytes(remote),
+      });
+      if (!plan.create) {
+        return { skipped: true, identical: plan.identical, entry: null, prunedIds: [], manifest: domainManifest };
+      }
+      const backupBytes = snapshotBytes(plan.doc);
+      if (backupBytes > BACKUP_DOC_MAX_BYTES) throw makeBackupTooLargeError(backupBytes);
+      tx.set(backupDocRef(uid, domain, plan.entry.id), plan.doc);
+      tx.set(metaRef, withDomainManifest(manifest, domain, plan.manifest));
+      return { skipped: false, identical: false, entry: plan.entry, prunedIds: plan.prunedIds, manifest: plan.manifest };
+    });
+
+    await cleanupBackupDocs(uid, domain, outcome.prunedIds);
+    return outcome;
+  });
+}
+
+/**
+ * Restore one backup: force a pre_restore backup of the current remote, then
+ * write the selected snapshot back to the live document with a fresh
+ * `updatedAt` and update the manifest — all in one transaction. The caller
+ * adopts the returned snapshot locally (store.pullOnly) and sets it as base.
+ * Surfaces the friendly "rules missing" error when backup access is denied.
+ */
+export function restoreBackup(uid, domain, versionId) {
+  return withBackupRulesError(async () => {
+    const backupSnap = await getDoc(backupDocRef(uid, domain, versionId));
+    if (!backupSnap.exists()) {
+      throw new Error('That backup no longer exists on the server (it may have been pruned). Nothing was changed.');
+    }
+    const backup = backupSnap.data() || {};
+    const problem = validateBackupForRestore(domain, backup);
+    if (problem) throw new Error(problem);
+
+    const outcome = await runTransaction(firestore, async (tx) => {
+      const mainRef = mainDocRef(uid, docNameForDomain(domain));
+      const metaRef = backupMetaRef(uid);
+      const mainSnap = await tx.get(mainRef);
+      const metaSnap = await tx.get(metaRef);
+      const remote = mainSnap.exists() ? (mainSnap.data() || null) : null;
+      const manifest = metaSnap.exists() ? (metaSnap.data() || {}) : {};
+      const domainManifest = readDomainManifest(manifest, domain);
+      const now = Date.now();
+
+      const restored = { ...backup.snapshot, updatedAt: now, isMain: false };
+      restored.schemaVersion = Math.max(Number(restored.schemaVersion) || 0, SNAPSHOT_SCHEMA);
+      const restoredBytes = snapshotBytes(restored);
+      if (restoredBytes > MAIN_DOC_MAX_BYTES) throw makeSnapshotTooLargeError(restoredBytes);
+
+      let prunedIds = [];
+      let preRestore = null;
+      if (remote && domainRecordCount(domain, remote) > 0) {
+        const remoteHash = await backupHash(remote);
+        const plan = planBackupWrite({
+          domain,
+          snapshot: remote,
+          domainManifest,
+          now,
+          force: true,
+          reason: BACKUP_REASONS.PRE_RESTORE,
+          hash: remoteHash,
+          bytes: snapshotBytes(remote),
+        });
+        if (plan.create) {
+          const backupBytes = snapshotBytes(plan.doc);
+          if (backupBytes > BACKUP_DOC_MAX_BYTES) throw makeBackupTooLargeError(backupBytes);
+          tx.set(backupDocRef(uid, domain, plan.entry.id), plan.doc);
+          tx.set(metaRef, withDomainManifest(manifest, domain, plan.manifest));
+          prunedIds = plan.prunedIds;
+          preRestore = plan.entry;
+        }
+      }
+
+      tx.set(mainRef, restored);
+      return { snapshot: restored, preRestore, prunedIds, backupId: versionId };
+    });
+
+    await cleanupBackupDocs(uid, domain, outcome.prunedIds);
+    return outcome;
+  });
+}
+
+// ------------------------------------------------------------ one-off reads
 
 /** One-off reads (manual refresh / pull only). */
 export async function readHobbies(uid) {

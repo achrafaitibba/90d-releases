@@ -1300,3 +1300,25 @@ body.board-dragging, body.board-dragging * { cursor: grabbing !important; }
 .compact-task > .compact-note-link .compact-note-name,
 .compact-task > .compact-note-link .compact-project { max-width: 190px; }
 .compact-task-details { margin-top: 0; align-self: center; }
+
+/* ------------------------------------------------------------------ backups */
+.backup-warning {
+  padding: 13px 15px; display: flex; flex-direction: column; gap: 5px;
+  background: var(--danger-soft); border-bottom: 1px solid var(--border);
+}
+.backup-warning-title { font-size: 14px; font-weight: 700; color: var(--danger); }
+.backup-warning-body { font-size: 12.5px; line-height: 1.5; color: var(--text); overflow-wrap: anywhere; }
+.backup-warning-hint { font-size: 12px; line-height: 1.45; color: var(--text-2); }
+.backup-actions { flex-wrap: wrap; justify-content: flex-end; }
+.backup-show-all { padding: 10px 15px; display: flex; justify-content: center; border-top: 1px solid var(--border); }
+
+/* Rules-missing rollout fallback: non-blocking "cloud backups unavailable" note. */
+.backup-rules-warning {
+  display: flex; gap: 10px; padding: 13px 15px;
+  background: var(--amber-soft); border-bottom: 1px solid var(--border);
+}
+.backup-rules-icon { flex: 0 0 auto; line-height: 1.2; }
+.backup-rules-main { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.backup-rules-title { font-size: 13.5px; font-weight: 700; color: var(--amber-text); }
+.backup-rules-body { font-size: 12.5px; line-height: 1.5; color: var(--text); overflow-wrap: anywhere; }
+.backup-rules-hint { font-size: 12px; line-height: 1.45; color: var(--text-2); }

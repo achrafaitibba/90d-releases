@@ -10,6 +10,8 @@
 import {
   DOMAINS, EMPTY_WIRE, emptyDb, mergeThreeWay, parseSnapshot, reindex,
   serializeHobbySnapshot, serializeManagementSnapshot,
+  BACKUP_REASONS, backupHash, createBackupVersionId, domainRecordCount,
+  selectRetainedLocalBackups, snapshotBytes,
 } from './snapshot.js';
 import { todayKey } from './dates.js';
 import { TYPES, clampHobbyWeight } from './logic.js';
@@ -27,7 +29,249 @@ const DOMAIN_STATE = () => ({
   loaded: false,
   remoteState: 'none', // none | loading | ready | empty | error
   editSeq: 0,
+  // Explicit destructive action (import/clear/restore-to-local) waiting for the
+  // next publish; the sync transaction skips the safety guard for it once.
+  destructive: null,
 });
+
+// ---------------------------------------------------------- local backups
+// Best-effort IndexedDB copies of the local wire snapshot, saved before a
+// remote snapshot is adopted or local data is replaced (import/clear). They
+// are a last-resort undo that works offline, independent from Firestore.
+// Retention: 20 most recent + newest per UTC day for 14 days, with a size cap.
+
+const LOCAL_BACKUP_DB = '90d-backups';
+const LOCAL_BACKUP_STORE = 'snapshots';
+const LOCAL_BACKUP_DB_VERSION = 1;
+
+let localBackupDbPromise = null;
+let localBackupFailure = null;
+const localBackupChains = {
+  [DOMAINS.HOBBY]: Promise.resolve(),
+  [DOMAINS.MANAGEMENT]: Promise.resolve(),
+};
+// Last persisted content hash per domain (session memory) to avoid duplicates.
+const lastLocalBackupHash = {
+  [DOMAINS.HOBBY]: null,
+  [DOMAINS.MANAGEMENT]: null,
+};
+
+function localBackupUid() {
+  return store.user?.uid || '';
+}
+
+/** { available, reason } for the Settings UI: IndexedDB can be unavailable. */
+export function localBackupsStatus() {
+  if (typeof indexedDB === 'undefined') {
+    return { available: false, reason: 'Local backups need IndexedDB, which this browser context does not expose.' };
+  }
+  if (localBackupFailure) return { available: false, reason: localBackupFailure };
+  return { available: true, reason: '' };
+}
+
+function noteLocalBackupFailure(err) {
+  localBackupFailure = err?.message || String(err);
+  // Node tests import this module without a DOM; stay silent there.
+  if (typeof window !== 'undefined') console.warn(`Local backups unavailable: ${localBackupFailure}`);
+}
+
+function openLocalBackupDb() {
+  if (typeof indexedDB === 'undefined') {
+    return Promise.reject(new Error('IndexedDB is not available in this browser context.'));
+  }
+  if (!localBackupDbPromise) {
+    localBackupDbPromise = new Promise((resolve, reject) => {
+      const request = indexedDB.open(LOCAL_BACKUP_DB, LOCAL_BACKUP_DB_VERSION);
+      request.onupgradeneeded = () => {
+        const db = request.result;
+        if (!db.objectStoreNames.contains(LOCAL_BACKUP_STORE)) {
+          db.createObjectStore(LOCAL_BACKUP_STORE, { keyPath: 'id' });
+        }
+      };
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error || new Error('Could not open the local backups database.'));
+      request.onblocked = () => reject(new Error('The local backups database is blocked by another tab.'));
+    }).catch((err) => {
+      localBackupDbPromise = null;
+      noteLocalBackupFailure(err);
+      throw err;
+    });
+  }
+  return localBackupDbPromise;
+}
+
+function idbRequest(request) {
+  return new Promise((resolve, reject) => {
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error || new Error('IndexedDB request failed.'));
+  });
+}
+
+async function readAllLocalBackupRecords() {
+  const db = await openLocalBackupDb();
+  const tx = db.transaction(LOCAL_BACKUP_STORE, 'readonly');
+  return idbRequest(tx.objectStore(LOCAL_BACKUP_STORE).getAll());
+}
+
+async function putLocalBackupRecord(record) {
+  const db = await openLocalBackupDb();
+  const tx = db.transaction(LOCAL_BACKUP_STORE, 'readwrite');
+  tx.objectStore(LOCAL_BACKUP_STORE).put(record);
+  await new Promise((resolve, reject) => {
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error || new Error('Could not save the local backup.'));
+    tx.onabort = () => reject(tx.error || new Error('Could not save the local backup.'));
+  });
+}
+
+async function deleteLocalBackupRecords(ids) {
+  if (!Array.isArray(ids) || ids.length === 0) return;
+  const db = await openLocalBackupDb();
+  const tx = db.transaction(LOCAL_BACKUP_STORE, 'readwrite');
+  const store = tx.objectStore(LOCAL_BACKUP_STORE);
+  for (const id of ids) store.delete(id);
+  await new Promise((resolve, reject) => {
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error || new Error('Could not prune local backups.'));
+    tx.onabort = () => reject(tx.error || new Error('Could not prune local backups.'));
+  });
+}
+
+function localRecordVisible(record, domain, uid) {
+  if (!record || record.domain !== domain) return false;
+  if (uid && record.uid !== uid) return false; // keep accounts apart on shared devices
+  return true;
+}
+
+function sortedByCreatedAt(records) {
+  return [...records].sort((a, b) => (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0)
+    || (String(a.id) < String(b.id) ? -1 : String(a.id) > String(b.id) ? 1 : 0));
+}
+
+/**
+ * Local backups for one domain (or all domains when domain is null), newest
+ * first. Returns [] when IndexedDB is unavailable — never throws.
+ */
+export async function listLocalBackups(domain = null) {
+  if (typeof indexedDB === 'undefined') return [];
+  try {
+    const uid = localBackupUid();
+    const records = await readAllLocalBackupRecords();
+    const visible = records.filter((record) => {
+      if (uid && record?.uid !== uid) return false;
+      return domain ? record?.domain === domain : true;
+    });
+    return sortedByCreatedAt(visible);
+  } catch (err) {
+    noteLocalBackupFailure(err);
+    return [];
+  }
+}
+
+/** One local backup including its exact wire snapshot. */
+export async function getLocalBackup(id) {
+  if (!id || typeof indexedDB === 'undefined') return null;
+  try {
+    const uid = localBackupUid();
+    const records = await readAllLocalBackupRecords();
+    return records.find((record) => record?.id === id && (!uid || record.uid === uid)) || null;
+  } catch (err) {
+    noteLocalBackupFailure(err);
+    return null;
+  }
+}
+
+async function latestLocalBackupHash(domain, uid) {
+  try {
+    const records = (await readAllLocalBackupRecords()).filter((record) => localRecordVisible(record, domain, uid));
+    if (!records.length) return null;
+    return sortedByCreatedAt(records)[0].hash || null;
+  } catch (err) {
+    noteLocalBackupFailure(err);
+    return null;
+  }
+}
+
+async function persistLocalBackup(domain, wire, reason, compareWire) {
+  try {
+    if (typeof indexedDB === 'undefined') {
+      noteLocalBackupFailure(new Error('IndexedDB is not available in this browser context.'));
+      return null;
+    }
+    if (!domainRecordCount(domain, wire)) return null;
+    const [hash, compareHash] = await Promise.all([
+      backupHash(wire),
+      compareWire && domainRecordCount(domain, compareWire) ? backupHash(compareWire) : Promise.resolve(null),
+    ]);
+    if (hash && compareHash && hash === compareHash) return null;
+    const uid = localBackupUid();
+    if (lastLocalBackupHash[domain] == null) lastLocalBackupHash[domain] = await latestLocalBackupHash(domain, uid);
+    if (hash && hash === lastLocalBackupHash[domain]) return null;
+    const record = {
+      id: `${domain}_${createBackupVersionId()}`,
+      domain,
+      uid,
+      createdAt: Date.now(),
+      reason,
+      bytes: snapshotBytes(wire),
+      hash,
+      schemaVersion: Number(wire.schemaVersion) || 0,
+      wire,
+    };
+    await putLocalBackupRecord(record);
+    lastLocalBackupHash[domain] = hash;
+    const all = (await readAllLocalBackupRecords()).filter((entry) => localRecordVisible(entry, domain, uid));
+    const { prunedIds } = selectRetainedLocalBackups(all, Date.now());
+    await deleteLocalBackupRecords(prunedIds);
+    return record;
+  } catch (err) {
+    noteLocalBackupFailure(err);
+    return null;
+  }
+}
+
+/** Queue a best-effort local backup without blocking the caller. */
+function queueLocalBackup(domain, wire, reason, compareWire = null) {
+  if (!wire) return;
+  const chain = localBackupChains[domain] || Promise.resolve();
+  localBackupChains[domain] = chain
+    .then(() => persistLocalBackup(domain, wire, reason, compareWire))
+    .catch((err) => { noteLocalBackupFailure(err); return null; });
+}
+
+/** Capture the current local wire snapshot and queue a local backup of it. */
+function saveLocalBackupBeforeChange(domain, reason, compareWire = null) {
+  try {
+    if (typeof indexedDB === 'undefined') {
+      if (typeof window !== 'undefined') noteLocalBackupFailure(new Error('IndexedDB is not available in this browser context.'));
+      return;
+    }
+    const wire = store.localSnapshot(domain);
+    if (!wire || !domainRecordCount(domain, wire)) return;
+    queueLocalBackup(domain, wire, reason, compareWire);
+  } catch (err) {
+    noteLocalBackupFailure(err);
+  }
+}
+
+/**
+ * Mark the next publish of `domain` as an explicit destructive action (import,
+ * clear or restoring a local backup). The sync transaction then skips the
+ * safety guard once and can force a pre_import backup of the previous remote.
+ */
+export function beginDestructiveWrite(domain, { reason = BACKUP_REASONS.PRE_IMPORT, forceBackup = true } = {}) {
+  const state = store.domains[domain];
+  if (!state) return;
+  state.destructive = { reason, forceBackup: Boolean(forceBackup), at: Date.now() };
+  store.emit();
+}
+
+export function cancelDestructiveWrite(domain) {
+  const state = store.domains[domain];
+  if (!state || !state.destructive) return;
+  state.destructive = null;
+  store.emit();
+}
 
 /** Copy one domain's parsed data from src into dst, leaving the other domain untouched. */
 function copyDomain(dst, src, domain) {
@@ -105,6 +349,8 @@ export const store = {
 
   /** Adopt a remote snapshot for one domain. */
   setRemote(domain, remoteData) {
+    // Safety net: keep the current local data locally before adopting remote.
+    if (remoteData) saveLocalBackupBeforeChange(domain, 'pre_adopt', remoteData);
     const state = store.domains[domain];
     state.loaded = true;
     if (!remoteData) {
@@ -142,11 +388,13 @@ export const store = {
   pullOnly(domain, remoteData) {
     const state = store.domains[domain];
     if (!remoteData) return false;
+    saveLocalBackupBeforeChange(domain, 'pre_adopt', remoteData);
     const remote = { ...EMPTY_WIRE, ...remoteData };
     const parsed = parseSnapshot(remote);
     if (domain === DOMAINS.MANAGEMENT) sanitiseManagement(parsed);
     state.base = remote;
     state.dirty = false;
+    state.destructive = null; // an explicit adopt cancels any pending bypass
     state.remoteState = 'ready';
     state.lastRemoteAt = Date.now();
     copyDomain(store.db, parsed, domain);
@@ -188,6 +436,7 @@ export const store = {
     state.base = merged;
     state.lastPublishedAt = Date.now();
     state.syncError = null;
+    state.destructive = null;
     if (state.editSeq === seqAtStart) {
       state.dirty = false;
       const parsed = parseSnapshot(merged);
@@ -238,6 +487,16 @@ export const store = {
     state.publishing = true;
     state.publishError = null;
     store.emit();
+    // Arm an explicit destructive write (import/clear/local restore) right
+    // before the transaction so its one-shot guard bypass is consumed now and
+    // re-armed on retry if this attempt fails for a transient reason.
+    if (state.destructive) {
+      try {
+        await armDestructiveWrite(domain, state.destructive);
+      } catch (err) {
+        console.warn(`Could not arm destructive-write bypass: ${err?.message || err}`);
+      }
+    }
     try {
       const merged = await publisher(base, local);
       store.applyPublished(domain, merged, seq);
@@ -268,12 +527,27 @@ function schedulePublish(domain) {
   }, 500);
 }
 
-export function flushPublish() {
+/**
+ * Arm the Firestore-side one-shot destructive-write bypass for a domain.
+ * Loaded lazily so store.js stays dependency-free (and Node-testable): only
+ * explicit user actions and live publishing ever take this path.
+ */
+async function armDestructiveWrite(domain, intent) {
+  if (typeof indexedDB === 'undefined' && typeof window === 'undefined') return; // Node tests
+  const mod = await import('./firebase.js');
+  if (typeof mod.bypassNextWrite === 'function') {
+    mod.bypassNextWrite(domain, { reason: intent.reason, forceBackup: intent.forceBackup });
+  }
+}
+
+export async function flushPublish() {
+  const jobs = [];
   for (const domain of DOMAIN_LIST) {
     clearTimeout(publishTimers[domain]);
     publishTimers[domain] = null;
-    store.publishNow(domain);
+    jobs.push(store.publishNow(domain));
   }
+  await Promise.allSettled(jobs);
 }
 
 /** Reset account-scoped state (sign-out / account switch). */
@@ -282,6 +556,8 @@ export function resetLocalState() {
   for (const domain of DOMAIN_LIST) store.domains[domain] = DOMAIN_STATE();
   store.remoteState = 'none';
   store.remoteError = null;
+  lastLocalBackupHash[DOMAINS.HOBBY] = null;
+  lastLocalBackupHash[DOMAINS.MANAGEMENT] = null;
 }
 
 // ---------------------------------------------------------------- mutations
@@ -740,6 +1016,7 @@ export function setChallengeStart(dateKey) {
 
 /** Keep hobbies, clear logs / streaks / ratings / comments (phone parity). */
 export function resetTracking() {
+  saveLocalBackupBeforeChange(DOMAINS.HOBBY, 'pre_clear');
   mutate((db) => {
     db.logs = [];
     db.reviews.clear();
@@ -749,6 +1026,7 @@ export function resetTracking() {
 
 /** Delete every hobby and all data (phone parity). */
 export function clearAllData() {
+  saveLocalBackupBeforeChange(DOMAINS.HOBBY, 'pre_clear');
   mutate((db) => {
     db.hobbies = [];
     db.subtasks = [];
@@ -764,6 +1042,8 @@ export function clearAllData() {
 
 /** Replace local data with an imported JSON snapshot (phone parity). */
 export function importSnapshotData(data) {
+  saveLocalBackupBeforeChange(DOMAINS.HOBBY, 'pre_import');
+  saveLocalBackupBeforeChange(DOMAINS.MANAGEMENT, 'pre_import');
   const db = parseSnapshot(data);
   mutate(() => {
     store.db = db;
@@ -1737,6 +2017,7 @@ export function noteMatchesQuery(note, options = {}) {
 
 /** Clear all hobby data (management untouched). */
 export function clearHobbiesData() {
+  saveLocalBackupBeforeChange(DOMAINS.HOBBY, 'pre_clear');
   mutate((db) => {
     db.hobbies = [];
     db.subtasks = [];
@@ -1754,6 +2035,7 @@ export function clearHobbiesData() {
 
 /** Clear all management data (hobbies untouched). */
 export function clearManagementData() {
+  saveLocalBackupBeforeChange(DOMAINS.MANAGEMENT, 'pre_clear');
   mutateManagement((db) => {
     db.projects = [];
     db.tickets = [];
@@ -1766,6 +2048,7 @@ export function clearManagementData() {
 
 /** Import a hobbies-domain JSON snapshot. */
 export function importHobbiesData(data) {
+  saveLocalBackupBeforeChange(DOMAINS.HOBBY, 'pre_import');
   const parsed = parseSnapshot(data);
   mutate((db) => {
     db.hobbies = parsed.hobbies;
@@ -1786,6 +2069,7 @@ export function importHobbiesData(data) {
 
 /** Import a management-domain JSON snapshot. */
 export function importManagementData(data) {
+  saveLocalBackupBeforeChange(DOMAINS.MANAGEMENT, 'pre_import');
   const parsed = parseSnapshot(data);
   sanitiseManagement(parsed);
   mutateManagement((db) => {

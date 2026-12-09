@@ -760,3 +760,567 @@ export function sameSnapshot(a, b) {
 export function snapshotBytes(snapshot) {
   return new Blob([JSON.stringify(snapshot)]).size;
 }
+
+// ---------------------------------------------------------------- backups
+//
+// Versioned Firestore backups (docs/SYNC_V2.md "Backups"). Everything in this
+// section is pure (no Firestore, no DOM) so the policy, retention, hash and
+// guard rules can be unit-tested in Node and reused by the sync transaction.
+//
+// Wire contract shared with Android (see firebase.js for the Firestore side):
+//   users/{uid}/backup_meta                          -> manifest (below)
+//   users/{uid}/backups_hobbies/{versionId}          -> backup document
+//   users/{uid}/backups_management/{versionId}       -> backup document
+//
+// Manifest: { hobbies: { lastAt, lastHash, entries: [{id, createdAt, bytes, hash, reason}] },
+//             management: { ...same... } }
+// Backup:   { snapshot, schemaVersion, createdAt, reason, writer, sourceUpdatedAt, bytes, hash }
+
+export const BACKUP_MIN_INTERVAL_MS = 15 * 60 * 1000;
+export const BACKUP_DENSE_WINDOW_MS = 24 * 60 * 60 * 1000;
+export const BACKUP_DAILY_WINDOW_DAYS = 30;
+export const BACKUP_WEEKLY_WINDOW_WEEKS = 26;
+export const BACKUP_DOC_MAX_BYTES = 900 * 1024;
+export const BACKUP_ID_SUFFIX_LENGTH = 6;
+
+export const BACKUP_REASONS = Object.freeze({
+  PRE_SYNC: 'pre_sync',
+  GUARD_BLOCK: 'guard_block',
+  MANUAL: 'manual',
+  PRE_RESTORE: 'pre_restore',
+  PRE_IMPORT: 'pre_import',
+});
+
+export function backupCollectionName(domain) {
+  return domain === DOMAINS.MANAGEMENT ? 'backups_management' : 'backups_hobbies';
+}
+
+/** Collections belonging to one sync domain (wire array names, same as Android). */
+export const DOMAIN_COLLECTIONS = Object.freeze({
+  [DOMAINS.HOBBY]: Object.freeze([
+    'hobbies', 'subtasks', 'logs', 'reviews', 'todos', 'comments', 'libraryTasks',
+    'commonTaskSelections', 'dayOverrides',
+  ]),
+  [DOMAINS.MANAGEMENT]: Object.freeze([
+    'projects', 'tickets', 'notes', 'noteRows', 'labels', 'statusTemplates',
+  ]),
+});
+
+/** UTC day key `YYYY-MM-DD` used by the daily retention rule. */
+export function utcDayKey(ms) {
+  const date = new Date(Number(ms) || 0);
+  if (Number.isNaN(date.getTime())) return '';
+  return date.toISOString().slice(0, 10);
+}
+
+/** ISO-8601 week key (UTC) e.g. `2026-W50`, used by the weekly retention rule. */
+export function isoWeekKey(ms) {
+  const date = new Date(Number(ms) || 0);
+  if (Number.isNaN(date.getTime())) return '';
+  // Move to the Thursday of the current ISO week: its calendar year is the ISO year.
+  const thursday = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
+  const weekday = thursday.getUTCDay() || 7; // Monday = 1 .. Sunday = 7
+  thursday.setUTCDate(thursday.getUTCDate() + 4 - weekday);
+  const yearStart = Date.UTC(thursday.getUTCFullYear(), 0, 1);
+  const week = Math.ceil((((thursday.getTime() - yearStart) / 86400000) + 1) / 7);
+  return `${thursday.getUTCFullYear()}-W${String(week).padStart(2, '0')}`;
+}
+
+/** Opaque backup id: UTC epoch millis + short random lowercase base36 suffix. */
+export function createBackupVersionId(now = Date.now(), random = Math.random) {
+  const alphabet = 'abcdefghijklmnopqrstuvwxyz0123456789';
+  let suffix = '';
+  for (let i = 0; i < BACKUP_ID_SUFFIX_LENGTH; i += 1) {
+    const roll = Math.min(0.999999, Math.max(0, Number(random()) || 0));
+    suffix += alphabet[Math.floor(roll * alphabet.length)];
+  }
+  return `${Math.max(0, Math.floor(Number(now) || 0))}_${suffix}`;
+}
+
+/** Backup fingerprint payload: the exact wire snapshot without volatile fields. */
+export function backupFingerprint(snapshot) {
+  if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) return {};
+  const copy = { ...snapshot };
+  delete copy.updatedAt;
+  delete copy.isMain;
+  return copy;
+}
+
+async function sha256Hex(text) {
+  const subtle = globalThis.crypto?.subtle;
+  if (!subtle || typeof TextEncoder === 'undefined') {
+    throw new Error('Web Crypto (SHA-256) is not available in this context.');
+  }
+  const digest = await subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+/**
+ * Deterministic backup hash: lowercase hex SHA-256 of the canonical JSON of the
+ * snapshot with `updatedAt`/`isMain` removed. Must match the Android client.
+ */
+export function backupHash(snapshot) {
+  return sha256Hex(canon(backupFingerprint(snapshot)));
+}
+
+/** True when the backup document payload fits the 900 KB safety budget. */
+export function backupFits(doc) {
+  return snapshotBytes(doc) <= BACKUP_DOC_MAX_BYTES;
+}
+
+function normaliseEntry(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const id = typeof raw.id === 'string' ? raw.id : '';
+  if (!id) return null;
+  return {
+    id,
+    createdAt: Math.max(0, Math.floor(Number(raw.createdAt) || 0)),
+    bytes: Math.max(0, Math.floor(Number(raw.bytes) || 0)),
+    hash: typeof raw.hash === 'string' ? raw.hash : '',
+    reason: typeof raw.reason === 'string' ? raw.reason : '',
+  };
+}
+
+/** Validate/clean one domain's manifest (`{lastAt,lastHash,entries}`). */
+export function normaliseDomainManifest(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const lastAt = Math.max(0, Math.floor(Number(src.lastAt) || 0));
+  const lastHash = typeof src.lastHash === 'string' ? src.lastHash : '';
+  const entries = [];
+  const seen = new Set();
+  for (const rawEntry of Array.isArray(src.entries) ? src.entries : []) {
+    const entry = normaliseEntry(rawEntry);
+    if (!entry || seen.has(entry.id)) continue;
+    seen.add(entry.id);
+    entries.push(entry);
+  }
+  entries.sort((a, b) => b.createdAt - a.createdAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  return { lastAt, lastHash, entries };
+}
+
+/** One domain's manifest out of the full backup_meta document. */
+export function readDomainManifest(manifest, domain) {
+  return normaliseDomainManifest(manifest && typeof manifest === 'object' ? manifest[domain] : null);
+}
+
+/** Full backup_meta document with one domain's manifest replaced. */
+export function withDomainManifest(manifest, domain, domainManifest) {
+  const base = manifest && typeof manifest === 'object' ? { ...manifest } : {};
+  base[domain] = domainManifest;
+  return base;
+}
+
+/** Normalise a whole backup_meta document (both domains) for UI/model use. */
+export function normaliseBackupManifest(raw) {
+  return {
+    [DOMAINS.HOBBY]: readDomainManifest(raw, DOMAINS.HOBBY),
+    [DOMAINS.MANAGEMENT]: readDomainManifest(raw, DOMAINS.MANAGEMENT),
+  };
+}
+
+/** Due policy: 15-minute interval or the first write of a new UTC day. */
+export function backupDue(lastAt, now = Date.now()) {
+  const last = Number(lastAt) || 0;
+  const current = Number(now) || 0;
+  if (last <= 0) return true;
+  if (current - last >= BACKUP_MIN_INTERVAL_MS) return true;
+  return utcDayKey(current) !== utcDayKey(last);
+}
+
+/**
+ * Retention selection over manifest entries only (no snapshot downloads).
+ * Keeps: every backup from the last 24h, the newest per UTC day for 30 days,
+ * the newest per ISO week for 26 weeks, and always the single latest backup.
+ * Returns entries sorted newest first and the ids that may be deleted afterwards.
+ */
+export function selectRetainedBackups(entries, now = Date.now()) {
+  const current = Number(now) || 0;
+  const sorted = [];
+  const seen = new Set();
+  for (const entry of Array.isArray(entries) ? entries : []) {
+    const normalised = normaliseEntry(entry);
+    if (!normalised || seen.has(normalised.id)) continue;
+    seen.add(normalised.id);
+    sorted.push(normalised);
+  }
+  sorted.sort((a, b) => b.createdAt - a.createdAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  const keep = new Set();
+  if (sorted.length) keep.add(sorted[0].id); // always the latest backup
+  const denseCutoff = current - BACKUP_DENSE_WINDOW_MS;
+  const dailyCutoff = current - (BACKUP_DAILY_WINDOW_DAYS * 24 * 60 * 60 * 1000);
+  const weeklyCutoff = current - (BACKUP_WEEKLY_WINDOW_WEEKS * 7 * 24 * 60 * 60 * 1000);
+
+  for (const entry of sorted) {
+    if (entry.createdAt >= denseCutoff) keep.add(entry.id);
+  }
+  const days = new Set();
+  for (const entry of sorted) {
+    if (entry.createdAt < dailyCutoff) continue;
+    const day = utcDayKey(entry.createdAt);
+    if (days.has(day)) continue;
+    days.add(day);
+    keep.add(entry.id);
+  }
+  const weeks = new Set();
+  for (const entry of sorted) {
+    if (entry.createdAt < weeklyCutoff) continue;
+    const week = isoWeekKey(entry.createdAt);
+    if (weeks.has(week)) continue;
+    weeks.add(week);
+    keep.add(entry.id);
+  }
+
+  const kept = sorted.filter((entry) => keep.has(entry.id)).sort((a, b) => (
+    a.id < b.id ? -1 : a.id > b.id ? 1 : 0
+  ));
+  kept.sort((a, b) => b.createdAt - a.createdAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  const prunedIds = sorted.filter((entry) => !keep.has(entry.id)).map((entry) => entry.id);
+  return { entries: kept, prunedIds };
+}
+
+/**
+ * Decide whether to write a backup of `snapshot` and build the backup document
+ * plus the next domain manifest. `hash`/`bytes` are pre-computed by the caller
+ * (hash is async Web Crypto). Pure so the sync transaction stays testable.
+ */
+export function planBackupWrite({
+  domain,
+  snapshot,
+  domainManifest,
+  now = Date.now(),
+  force = false,
+  reason = BACKUP_REASONS.PRE_SYNC,
+  hash = '',
+  bytes,
+  writer = 'web',
+}) {
+  const manifest = normaliseDomainManifest(domainManifest);
+  const due = Boolean(force) || backupDue(manifest.lastAt, now);
+  if (!due) {
+    return { due: false, create: false, identical: false, manifest, prunedIds: [], entry: null, doc: null };
+  }
+  if (manifest.lastHash && hash && manifest.lastHash === hash) {
+    return { due: true, create: false, identical: true, manifest, prunedIds: [], entry: null, doc: null };
+  }
+  const size = Math.max(0, Math.floor(Number(bytes) || 0));
+  const id = createBackupVersionId(now);
+  const entry = { id, createdAt: Math.max(0, Math.floor(Number(now) || 0)), bytes: size, hash, reason };
+  const selected = selectRetainedBackups([entry, ...manifest.entries], now);
+  const schemaVersion = Math.floor(Number(snapshot?.schemaVersion));
+  const doc = {
+    snapshot,
+    schemaVersion: Number.isFinite(schemaVersion) && schemaVersion > 0 ? schemaVersion : SNAPSHOT_SCHEMA,
+    createdAt: entry.createdAt,
+    reason,
+    writer,
+    sourceUpdatedAt: Math.max(0, Number(snapshot?.updatedAt) || 0),
+    bytes: size,
+    hash,
+  };
+  return {
+    due: true,
+    create: true,
+    identical: false,
+    manifest: { lastAt: entry.createdAt, lastHash: hash, entries: selected.entries },
+    prunedIds: selected.prunedIds,
+    entry,
+    doc,
+  };
+}
+
+// ------------------------------------------------------------------ guard
+
+export function collectionCount(snapshot, collection) {
+  const value = snapshot ? snapshot[collection] : null;
+  return Array.isArray(value) ? value.length : 0;
+}
+
+/** Number of records in a domain (sum of its collections). */
+export function domainRecordCount(domain, snapshot) {
+  const collections = DOMAIN_COLLECTIONS[domain] || [];
+  return collections.reduce((total, name) => total + collectionCount(snapshot, name), 0);
+}
+
+/** Logs whose `subtaskId` points at a subtask missing from the same snapshot. */
+export function countDanglingSubtaskLogs(snapshot) {
+  if (!snapshot) return 0;
+  const subtaskIds = new Set((Array.isArray(snapshot.subtasks) ? snapshot.subtasks : [])
+    .map((subtask) => Number(subtask?.id))
+    .filter((id) => Number.isFinite(id)));
+  let dangling = 0;
+  for (const log of Array.isArray(snapshot.logs) ? snapshot.logs : []) {
+    const subtaskId = log?.subtaskId;
+    if (subtaskId == null) continue;
+    const id = Number(subtaskId);
+    if (!Number.isFinite(id) || id < 0) continue; // -1 is the wire "no subtask"
+    if (!subtaskIds.has(id)) dangling += 1;
+  }
+  return dangling;
+}
+
+/**
+ * Safety guard for automatic writes: block a merged snapshot that introduces
+ * dangling subtask references or that empties/drops below 50% a collection that
+ * exists in remote. Only the domain's own collections are compared.
+ */
+export function evaluateSyncGuard(domain, remote, merged) {
+  const reasons = [];
+  if (domain === DOMAINS.HOBBY) {
+    const mergedOrphans = countDanglingSubtaskLogs(merged);
+    const remoteOrphans = countDanglingSubtaskLogs(remote);
+    if (mergedOrphans > remoteOrphans && mergedOrphans > 0) {
+      reasons.push({ kind: 'dangling_subtasks', merged: mergedOrphans, remote: remoteOrphans });
+    }
+  }
+  for (const collection of DOMAIN_COLLECTIONS[domain] || []) {
+    const remoteCount = collectionCount(remote, collection);
+    if (remoteCount <= 0) continue;
+    const mergedCount = collectionCount(merged, collection);
+    if (mergedCount === 0 || mergedCount < remoteCount / 2) {
+      reasons.push({ kind: 'collection_loss', collection, merged: mergedCount, remote: remoteCount });
+    }
+  }
+  return { blocked: reasons.length > 0, reasons };
+}
+
+/**
+ * Human-readable reason list for a blocked guard result. When cloud backups are
+ * unavailable (old Firestore rules still deployed) the message must not claim a
+ * backup was saved.
+ */
+export function guardBlockMessage(guard, { backupsAvailable = true } = {}) {
+  const parts = (guard?.reasons || []).map((reason) => {
+    if (reason.kind === 'dangling_subtasks') {
+      return `dangling subtask references would grow from ${reason.remote} to ${reason.merged} log${reason.merged === 1 ? '' : 's'}`;
+    }
+    return `the ${reason.collection} collection would drop from ${reason.remote} to ${reason.merged} record${reason.merged === 1 ? '' : 's'}`;
+  });
+  const detail = parts.length ? `Sync blocked by the safety guard: ${parts.join('; ')}. Nothing was changed.` : 'The safety guard blocked this sync. Nothing was changed.';
+  if (backupsAvailable) {
+    return `${detail} A backup of the current remote data was saved — review Settings → Backups before retrying.`;
+  }
+  return `${detail} Cloud backups are unavailable until the updated Firestore rules are deployed, so no backup could be saved.`;
+}
+
+/** Validate a backup document before restoring it. Returns an error string or null. */
+export function validateBackupForRestore(domain, backup) {
+  if (!backup || typeof backup !== 'object') return 'That backup document is malformed.';
+  const snapshot = backup.snapshot;
+  if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) {
+    return 'That backup has no snapshot to restore.';
+  }
+  const schema = Number(snapshot.schemaVersion ?? backup.schemaVersion);
+  if (!Number.isFinite(schema)) return 'That backup is missing its schema version.';
+  if (schema > SNAPSHOT_SCHEMA) {
+    return `That backup uses schema v${schema}, newer than this web app (v${SNAPSHOT_SCHEMA}). Update the web app first.`;
+  }
+  const required = domain === DOMAINS.MANAGEMENT ? 'projects' : 'hobbies';
+  if (!Array.isArray(snapshot[required])) {
+    return `That backup is not a ${domain === DOMAINS.MANAGEMENT ? 'management' : 'hobbies'} snapshot.`;
+  }
+  try {
+    parseSnapshot(snapshot);
+  } catch (err) {
+    return `That backup could not be parsed: ${err?.message || err}`;
+  }
+  return null;
+}
+
+// -------------------------------------------------------- local backups (IDB)
+
+export const LOCAL_BACKUP_KEEP_RECENT = 20;
+export const LOCAL_BACKUP_DAILY_DAYS = 14;
+export const LOCAL_BACKUP_MAX_BYTES = 8 * 1024 * 1024;
+
+/**
+ * Retention for local (IndexedDB) backups: the 20 most recent plus the newest
+ * per UTC day for 14 days, then a total-size cap that drops the oldest entries
+ * first (the newest is always kept).
+ */
+export function selectRetainedLocalBackups(records, now = Date.now(), maxTotalBytes = LOCAL_BACKUP_MAX_BYTES) {
+  const current = Number(now) || 0;
+  const seen = new Set();
+  const sorted = [];
+  for (const raw of Array.isArray(records) ? records : []) {
+    if (!raw || typeof raw.id !== 'string' || !raw.id || seen.has(raw.id)) continue;
+    seen.add(raw.id);
+    sorted.push(raw);
+  }
+  sorted.sort((a, b) => (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0)
+    || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  const keep = new Set();
+  for (const record of sorted.slice(0, LOCAL_BACKUP_KEEP_RECENT)) keep.add(record.id);
+  if (sorted.length) keep.add(sorted[0].id);
+  const cutoff = current - (LOCAL_BACKUP_DAILY_DAYS * 24 * 60 * 60 * 1000);
+  const days = new Set();
+  for (const record of sorted) {
+    if ((Number(record.createdAt) || 0) < cutoff) continue;
+    const day = utcDayKey(record.createdAt);
+    if (days.has(day)) continue;
+    days.add(day);
+    keep.add(record.id);
+  }
+  let total = 0;
+  const newestId = sorted.length ? sorted[0].id : null;
+  for (const record of sorted) {
+    if (!keep.has(record.id)) continue;
+    const size = Math.max(0, Number(record.bytes) || 0);
+    // The single newest backup is always kept, even when it alone exceeds the
+    // byte budget; older records are dropped until the budget fits.
+    if (record.id !== newestId && total + size > maxTotalBytes) {
+      keep.delete(record.id);
+      continue;
+    }
+    total += size;
+  }
+  return {
+    kept: sorted.filter((record) => keep.has(record.id)),
+    prunedIds: sorted.filter((record) => !keep.has(record.id)).map((record) => record.id),
+  };
+}
+
+// ------------------------------------------------------ merge + backup plan
+//
+// Pure (async only because the hash uses Web Crypto) decision function behind
+// the sync transaction: three-way merge, safety guard, pre-write backup policy
+// and the exact documents the transaction must write. firebase.js only performs
+// the reads/writes around it, so the whole write policy is unit-tested in Node.
+
+function sameMergeData(a, b) {
+  const strip = (snap) => (snap ? { ...snap, updatedAt: 0, isMain: false } : {});
+  return canon(strip(a)) === canon(strip(b));
+}
+
+/**
+ * Decide one sync write.
+ *
+ * @returns {{
+ *   next: object,                 // snapshot to write as the live document
+ *   willWrite: boolean,           // false when merged equals remote
+ *   blocked: object|null,         // guard result when the write is blocked
+ *   backupDoc: object|null,       // backup document to set (same transaction)
+ *   backupEntry: object|null,     // manifest entry for that backup
+ *   backupId: string|null,        // empty when no backup is written
+ *   nextManifest: object|null,    // full backup_meta document to set
+ *   prunedIds: string[],          // backup docs to delete after commit
+ *   fatal: {code, bytes}|null,    // abort the transaction with a clear error
+ * }}
+ *
+ * `backupsEnabled = false` is the rules-missing rollout fallback: the safety
+ * guard still runs, but no backup document/manifest is planned (the transaction
+ * must not read or write backup paths under the old Firestore rules) and the
+ * live write proceeds normally.
+ */
+export async function planMergeWrite({
+  domain,
+  base,
+  local,
+  remote,
+  remoteExists = true,
+  manifest = {},
+  now = Date.now(),
+  override = null,
+  writer = 'web',
+  backupsEnabled = true,
+}) {
+  const currentRemote = remote || EMPTY_WIRE;
+  const merged = mergeThreeWay(base || currentRemote, local, currentRemote, false, domain);
+  const next = { ...merged, updatedAt: now, isMain: false };
+  const mainBytes = snapshotBytes(next);
+  if (mainBytes > BACKUP_DOC_MAX_BYTES) {
+    return {
+      next, willWrite: false, blocked: null, backupDoc: null, backupEntry: null,
+      backupId: null, nextManifest: null, prunedIds: [], fatal: { code: 'snapshot-too-large', bytes: mainBytes },
+    };
+  }
+  const willWrite = !remoteExists || !sameMergeData(next, currentRemote);
+  const outcome = {
+    next, willWrite, blocked: null, backupDoc: null, backupEntry: null,
+    backupId: null, nextManifest: null, prunedIds: [], fatal: null,
+  };
+  if (!willWrite) return outcome;
+
+  const remoteHasData = domainRecordCount(domain, currentRemote) > 0;
+  if (!remoteHasData) return outcome; // nothing to back up yet (first write)
+
+  const bypass = override && now <= Number(override.until || 0) ? override : null;
+
+  // Rules-missing rollout fallback: still guard the write, but never plan a
+  // backup (the caller must not read/write backup_meta or backups_* docs).
+  if (!backupsEnabled) {
+    if (!bypass) {
+      const guard = evaluateSyncGuard(domain, currentRemote, merged);
+      if (guard.blocked) {
+        outcome.blocked = guard;
+        outcome.willWrite = false;
+      }
+    }
+    return outcome;
+  }
+
+  const remoteBytes = snapshotBytes(currentRemote);
+  const remoteHash = await backupHash(currentRemote);
+
+  // 1) Safety guard (automatic writes only). A block stores a guard_block
+  // backup of remote, leaves the live document untouched and reports the block.
+  if (!bypass) {
+    const guard = evaluateSyncGuard(domain, currentRemote, merged);
+    if (guard.blocked) {
+      const plan = planBackupWrite({
+        domain,
+        snapshot: currentRemote,
+        domainManifest: readDomainManifest(manifest, domain),
+        now,
+        force: true,
+        reason: BACKUP_REASONS.GUARD_BLOCK,
+        hash: remoteHash,
+        bytes: remoteBytes,
+        writer,
+      });
+      outcome.blocked = guard;
+      if (plan.create) {
+        const backupBytes = snapshotBytes(plan.doc);
+        if (backupBytes > BACKUP_DOC_MAX_BYTES) {
+          outcome.fatal = { code: 'backup-too-large', bytes: backupBytes };
+          return outcome;
+        }
+        outcome.backupDoc = plan.doc;
+        outcome.backupEntry = plan.entry;
+        outcome.backupId = plan.entry.id;
+        outcome.nextManifest = withDomainManifest(manifest, domain, plan.manifest);
+        outcome.prunedIds = plan.prunedIds;
+      }
+      outcome.willWrite = false; // never write main on a guard block
+      return outcome;
+    }
+  }
+
+  // 2) Pre-write backup of the previous remote, on the 15-minute / daily /
+  // forced policy. The live write and the backup commit atomically.
+  const forcedReason = bypass && bypass.forceBackup ? bypass.reason : null;
+  const plan = planBackupWrite({
+    domain,
+    snapshot: currentRemote,
+    domainManifest: readDomainManifest(manifest, domain),
+    now,
+    force: Boolean(forcedReason),
+    reason: forcedReason || BACKUP_REASONS.PRE_SYNC,
+    hash: remoteHash,
+    bytes: remoteBytes,
+    writer,
+  });
+  if (plan.create) {
+    const backupBytes = snapshotBytes(plan.doc);
+    if (backupBytes > BACKUP_DOC_MAX_BYTES) {
+      outcome.willWrite = false;
+      outcome.fatal = { code: 'backup-too-large', bytes: backupBytes };
+      return outcome;
+    }
+    outcome.backupDoc = plan.doc;
+    outcome.backupEntry = plan.entry;
+    outcome.backupId = plan.entry.id;
+    outcome.nextManifest = withDomainManifest(manifest, domain, plan.manifest);
+    outcome.prunedIds = plan.prunedIds;
+  }
+  return outcome;
+}

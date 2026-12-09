@@ -29,7 +29,9 @@ Everything the phone does except device-only features:
   notes, activity lines (completed **and** missed), task editing on any day.
 - **Tomorrow** — next-day plan and tasks.
 - **Settings** — account, instant two-way sync, theme, challenge start
-  (set/change/remove), export/import JSON, reset tracking, clear everything.
+  (set/change/remove), export/import JSON, reset tracking, clear everything,
+  and **Backups**: per-domain list/restore/download of versioned cloud backups
+  plus local (IndexedDB) device backups.
 - **Alarms are phone-only**: the web shows today's alarm times read-only.
 
 ## Projects & notes
@@ -119,6 +121,90 @@ Each domain keeps its own `base` snapshot and runs a **three-way merge**
   document limit (~a few hundred thousand log rows). Migrating to per-record
   subcollections keeps the same merge rules.
 
+## Versioned backups
+
+Every cloud write is protected by a bounded history of the **previous remote
+snapshot**, stored in Firestore next to the live documents (format shared with
+the Android app — see [`../docs/SYNC_V2.md`](../docs/SYNC_V2.md) "Backups"):
+
+```
+users/{uid}/backup_meta/manifest                 # retention manifest (one doc)
+users/{uid}/backups_hobbies/{versionId}          # full snapshot per backup
+users/{uid}/backups_management/{versionId}
+```
+
+> The design doc names the manifest `users/{uid}/backup_meta`; that is a
+> Firestore **collection** path, so the manifest document is
+> `users/{uid}/backup_meta/manifest` (same choice on Android).
+
+A backup document is
+`{ snapshot, schemaVersion, createdAt, reason, writer, sourceUpdatedAt, bytes, hash }`
+where `snapshot` is the exact wire snapshot that was live before the write and
+`reason` is one of `pre_sync`, `guard_block`, `manual`, `pre_restore`,
+`pre_import`. `versionId` is `<epochMillis>_<6 lowercase base36>` and `hash` is
+the lowercase hex SHA-256 of the canonical JSON of the snapshot with
+`updatedAt`/`isMain` removed (stable across clients; used to skip duplicates).
+
+The manifest is
+`{ hobbies: { lastAt, lastHash, entries: [{id, createdAt, bytes, hash, reason}] }, management: {...} }`.
+
+The backup and the manifest are read/written **in the same transaction** as the
+live document, so a backup is atomic with the write it protects. Policy
+(constants in [`js/snapshot.js`](js/snapshot.js)):
+
+- at most one backup every **15 minutes** plus the first write of each UTC day;
+- forced for manual backup, import, restore and guard blocks;
+- skipped when the remote hash equals the last backed-up hash;
+- retention: every backup from 24h, newest per UTC day for 30 days, newest per
+  ISO week for 26 weeks, always the latest (computed from the manifest only —
+  old snapshots are never downloaded);
+- pruned backup documents are deleted in batches **after** commit; cleanup
+  failures never fail a sync;
+- a write is aborted (nothing changed) when the backup document would exceed the
+  900 KB safety budget or the live snapshot approaches the 1 MiB limit.
+
+**Safety guard.** Before an automatic write both clients validate the merged
+snapshot: dangling `logs[].subtaskId` references may not increase versus remote,
+and no collection present in remote may be emptied or drop below 50%. A blocked
+write stores a `guard_block` backup of remote, leaves the live document alone
+and surfaces a clear error in Settings → Backups. Explicit user actions
+(import, clear, restore) bypass the guard **once** after confirmation.
+
+**Restore** creates a forced `pre_restore` backup of the current remote, writes
+the selected snapshot back with a fresh `updatedAt`, updates the manifest and
+then adopts it locally with `base = restored`, so there is no immediate
+re-merge. Backups newer than the current schema (v12) are refused.
+
+**Local device backups** (IndexedDB `90d-backups`) save the current local wire
+snapshot before a remote snapshot is adopted and before any import/clear, so a
+bad cloud adoption can be undone offline. Retention: 20 most recent + the newest
+per UTC day for 14 days, plus a size cap; they degrade gracefully (a warning in
+Settings) when IndexedDB is unavailable.
+
+**Rollout fallback (rules not deployed yet).** If the deployed Firestore rules
+do not allow the backup paths, a backup read fails with `PERMISSION_DENIED`.
+The client then probes `backup_meta` once and, while it is denied, keeps syncing
+through the legacy path: the transaction reads only the live document (never
+`backup_meta`/`backups_*`), the safety guard still blocks dangerous writes (just
+without a `guard_block` backup), and the live write proceeds normally. A denied
+probe is **not** cached, so the next sync retries and backups start working
+automatically as soon as the rules are published; network errors are not
+mistaken for "rules missing". While cloud backups are unavailable, Settings
+shows a non-blocking amber warning with the exact message
+("Cloud backups need the updated Firestore rules. Publish firestore.rules
+(backup_meta and backups_* paths), then try again.") and local device backups
+keep working. Backup actions surface the same message instead of a generic error.
+
+API in [`js/firebase.js`](js/firebase.js): `listBackups(uid, domain)`,
+`listBackupManifests(uid)`, `getBackup(uid, domain, versionId)`,
+`backupNow(uid, domain, reason)`, `restoreBackup(uid, domain, versionId)`,
+`bypassNextWrite(domain, {reason, forceBackup})`, `probeBackupAccess(uid)`,
+`checkBackupAccess(uid)`, `isBackupRulesError(err)`, `BACKUP_RULES_MESSAGE`; the
+pure policy lives in [`js/snapshot.js`](js/snapshot.js) (`backupDue`,
+`selectRetainedBackups`, `planBackupWrite`, `planMergeWrite` with
+`backupsEnabled`, `evaluateSyncGuard`, `backupHash`,
+`validateBackupForRestore`, `selectRetainedLocalBackups`).
+
 ## Deploy pipeline (free)
 
 ```
@@ -147,10 +233,18 @@ Serve over HTTP — opening `index.html` from disk blocks ES modules.
 Checks:
 
 ```bash
-node .test/snapshot.test.mjs     # wire format + three-way merge rules
-node .test/store.test.mjs        # store mutations (labels, priorities, move/clone, ordering)
-node .test/achievements.test.mjs # importance-weighted achievement math + decimal hobby weight
-node .test/ticket-text.test.mjs  # "Copy as text" block shared with Android
+node .test/snapshot.test.mjs      # wire format + three-way merge rules
+node .test/store.test.mjs         # store mutations (labels, priorities, move/clone, ordering)
+node .test/achievements.test.mjs  # importance-weighted achievement math + decimal hobby weight
+node .test/ticket-text.test.mjs   # "Copy as text" block shared with Android
+node .test/backups.test.mjs       # backup due policy, retention, hash, guard, manifest, planMergeWrite (incl. rules-missing fallback)
+
+# Browser checks (needs Playwright + Chromium from /tmp/pw2, and a static server
+# on 127.0.0.1:8123; `mkdir -p .tmp` keeps Chromium temp files off the full /tmp):
+python3 -m http.server 8123 &
+mkdir -p .tmp
+TMPDIR=$PWD/.tmp node .test/settings-backups.cjs        # Settings → Backups render/local backups (demo)
+TMPDIR=$PWD/.tmp node .test/firebase-backup-fakes.cjs   # backup/guard/restore transaction glue vs fake Firestore (new + old rules)
 ```
 
 ## Firebase setup (one-time, already done)

@@ -2,18 +2,20 @@
 // appearance, challenge, per-domain export-import-clear, and a guarded
 // "clear everything" dialog that offers exports first.
 
-import { h, dialog, toast } from '../dom.js';
+import { h, dialog, toast, requestRender } from '../dom.js';
 import { dateTimeLabel, relativeTime, challengeDayNumber, todayKey } from '../dates.js';
 import { globalDayStreak } from '../logic.js';
 import {
-  DOMAINS, serializeHobbySnapshot, serializeManagementSnapshot,
+  BACKUP_REASONS, DOMAINS, serializeHobbySnapshot, serializeManagementSnapshot,
 } from '../snapshot.js';
 import { header, syncPillSlot } from '../components.js';
 import { domainPill } from '../shell.js';
 import {
-  clearHobbiesData, clearManagementData, importHobbiesData, importManagementData,
-  resetTracking, setChallengeStart, store,
+  beginDestructiveWrite, cancelDestructiveWrite, clearHobbiesData, clearManagementData,
+  flushPublish, importHobbiesData, importManagementData, listLocalBackups,
+  localBackupsStatus, resetTracking, setChallengeStart, store,
 } from '../store.js';
+import { backupNow, getBackup, isBackupRulesError, listBackups, restoreBackup } from '../firebase.js';
 import { setThemeMode, themeMode } from '../theme.js';
 
 function settingRow({ title, sub, control, emoji }) {
@@ -74,11 +76,10 @@ function importDomain(domain, label) {
         title: `Import ${label} data?`,
         body: 'Your current cloud data of this domain is replaced by the backup contents. The other domain is untouched. This cannot be undone.',
         label: 'Import',
-        onConfirm: () => {
+        onConfirm: () => applyExplicitReplacement(domain, () => {
           if (domain === DOMAINS.HOBBY) importHobbiesData(data);
           else importManagementData(data);
-          toast(`${label} data imported`);
-        },
+        }, `${label} data imported`),
       });
     } catch (err) {
       toast(err.message || 'Could not read the file', 'error');
@@ -93,13 +94,16 @@ function clearDomain(domain) {
   confirm({
     title: isHobby ? 'Clear hobbies data?' : 'Clear management data?',
     body: isHobby
-      ? 'Deletes all hobbies, logs, ratings, tasks and comments. Projects and notes are NOT touched.'
-      : 'Deletes all projects, tickets, notes and checklist rows. Hobby data is NOT touched.',
+      ? 'Deletes all hobbies, logs, ratings, tasks and comments. Projects and notes are NOT touched. A cloud backup of the current data is created first and the local copy is kept for 14 days.'
+      : 'Deletes all projects, tickets, notes and checklist rows. Hobby data is NOT touched. A cloud backup of the current data is created first and the local copy is kept for 14 days.',
     label: 'Clear',
-    onConfirm: () => {
-      if (isHobby) clearHobbiesData();
-      else clearManagementData();
-      toast(isHobby ? 'Hobbies data cleared' : 'Management data cleared');
+    onConfirm: async () => {
+      const backedUp = await createSafetyBackup(domain);
+      if (!backedUp) return false; // keep the dialog open
+      return applyExplicitReplacement(domain, () => {
+        if (isHobby) clearHobbiesData();
+        else clearManagementData();
+      }, isHobby ? 'Hobbies data cleared' : 'Management data cleared');
     },
   });
 }
@@ -219,6 +223,393 @@ function syncGroup(domain, { title, emoji, description }) {
       sub: description.sub,
     }),
   ]);
+}
+
+// ------------------------------------------------------------------ backups
+//
+// Versioned Firestore backups (docs/SYNC_V2.md "Backups"): the manifest is the
+// retention index, every entry is a full previous-remote snapshot. Backups are
+// read lazily with a short cache because Settings re-renders on every store
+// emit; explicit actions force a reload.
+
+const BACKUP_CACHE_TTL_MS = 15000;
+const BACKUP_LIST_PREVIEW = 6;
+
+const REASON_LABELS = {
+  [BACKUP_REASONS.PRE_SYNC]: 'Automatic pre-sync',
+  [BACKUP_REASONS.GUARD_BLOCK]: 'Safety guard',
+  [BACKUP_REASONS.MANUAL]: 'Manual',
+  [BACKUP_REASONS.PRE_RESTORE]: 'Before restore',
+  [BACKUP_REASONS.PRE_IMPORT]: 'Before import',
+};
+
+// Local-backup reasons (IndexedDB, see store.js).
+const LOCAL_REASON_LABELS = {
+  pre_adopt: 'Before remote adopt',
+  pre_import: 'Before import',
+  pre_clear: 'Before clear',
+};
+
+const backupPanels = {
+  [DOMAINS.HOBBY]: { at: 0, loading: false, error: null, cloudUnavailable: null, manifest: null, docs: {}, local: null, localStatus: null, expanded: false },
+  [DOMAINS.MANAGEMENT]: { at: 0, loading: false, error: null, cloudUnavailable: null, manifest: null, docs: {}, local: null, localStatus: null, expanded: false },
+};
+
+function domainLabel(domain) {
+  return domain === DOMAINS.HOBBY ? 'hobbies' : 'management';
+}
+
+function backupsLive() {
+  return store.mode === 'live' && Boolean(store.user?.uid);
+}
+
+function backupUid() {
+  return store.user?.uid || '';
+}
+
+function reasonLabel(reason, local = false) {
+  const labels = local ? LOCAL_REASON_LABELS : REASON_LABELS;
+  return labels[reason] || (reason ? String(reason).replaceAll('_', ' ') : 'Backup');
+}
+
+function formatBytes(bytes) {
+  const size = Number(bytes) || 0;
+  if (size < 1024) return `${size} B`;
+  if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
+  return `${(size / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function backupWhen(ms) {
+  if (!ms) return 'unknown time';
+  return `${relativeTime(ms)} · ${dateTimeLabel(ms)}`;
+}
+
+function loadBackupsSoon(domain) {
+  queueMicrotask(() => { loadBackups(domain); });
+}
+
+async function loadBackups(domain, { force = false } = {}) {
+  const panel = backupPanels[domain];
+  if (!panel || panel.loading) return;
+  if (!force && panel.at && Date.now() - panel.at < BACKUP_CACHE_TTL_MS) return;
+  panel.loading = true;
+  requestRender();
+  try {
+    if (backupsLive()) {
+      try {
+        panel.manifest = await listBackups(backupUid(), domain);
+        panel.error = null;
+        panel.cloudUnavailable = null;
+      } catch (err) {
+        panel.manifest = null;
+        if (isBackupRulesError(err)) {
+          // Rollout fallback: sync keeps working without cloud backups until the
+          // new Firestore rules are published. Non-blocking warning, not an error.
+          panel.cloudUnavailable = err.message;
+          panel.error = null;
+        } else {
+          panel.cloudUnavailable = null;
+          panel.error = err?.message || String(err);
+        }
+      }
+      panel.docs = {};
+      const preview = (panel.manifest?.entries || []).slice(0, BACKUP_LIST_PREVIEW);
+      await Promise.all(preview.map(async (entry) => {
+        try {
+          const backup = await getBackup(backupUid(), domain, entry.id);
+          panel.docs[entry.id] = backup
+            ? { schemaVersion: Number(backup.schemaVersion) || 0 }
+            : null; // pruned by another client: show it, but mark missing
+        } catch {
+          panel.docs[entry.id] = null;
+        }
+      }));
+    } else {
+      panel.manifest = null;
+      panel.docs = {};
+      panel.error = null;
+      panel.cloudUnavailable = null;
+    }
+    panel.local = await listLocalBackups(domain);
+    panel.localStatus = localBackupsStatus();
+  } finally {
+    panel.loading = false;
+    panel.at = Date.now();
+    requestRender();
+  }
+}
+
+function backupPanelSub(domain) {
+  const panel = backupPanels[domain];
+  if (!backupsLive()) return 'Sign in to manage versioned cloud backups. Local backups are listed below.';
+  if (panel.cloudUnavailable) return 'Cloud backups are unavailable until the updated Firestore rules are deployed. Sync still works; local backups below are unaffected.';
+  if (panel.loading && !panel.at) return 'Loading backups…';
+  if (panel.error) return `Could not read cloud backups: ${panel.error}`;
+  const entries = panel.manifest?.entries || [];
+  if (!entries.length) return 'No cloud backups yet — one is created automatically before the next cloud write.';
+  const latest = entries[0];
+  return `${reasonLabel(latest.reason)} · ${backupWhen(latest.createdAt)} · ${formatBytes(latest.bytes)} · ${entries.length} kept`;
+}
+
+function backupWarning(domain) {
+  const state = store.domains[domain];
+  const error = state.publishError || state.syncError;
+  if (!error) return null;
+  return h('div', { class: 'backup-warning' },
+    h('div', { class: 'backup-warning-title', text: 'The last cloud write for this domain did not complete' }),
+    h('div', { class: 'backup-warning-body', text: String(error) }),
+    h('div', { class: 'backup-warning-hint', text: 'Nothing was changed remotely. Review or restore a backup below; “Backup now” saves the current cloud copy. Explicit imports and clears bypass the guard once after confirmation.' }));
+}
+
+/** Non-blocking rollout warning: cloud backups unavailable until rules deploy. */
+function backupRulesWarning(domain) {
+  const panel = backupPanels[domain];
+  if (!panel.cloudUnavailable) return null;
+  return h('div', { class: 'backup-rules-warning' },
+    h('span', { class: 'backup-rules-icon', text: 'ℹ️' }),
+    h('div', { class: 'backup-rules-main' },
+      h('div', { class: 'backup-rules-title', text: 'Cloud backups are not available yet' }),
+      h('div', { class: 'backup-rules-body', text: panel.cloudUnavailable }),
+      h('div', { class: 'backup-rules-hint', text: 'Sync, imports and local device backups keep working. This warning disappears automatically once the rules are deployed.' })));
+}
+
+function backupButtons(domain, entry) {
+  return h('div', { class: 'row backup-actions', style: { gap: '6px' } },
+    h('button', {
+      class: 'btn btn-outline btn-sm',
+      text: 'Restore',
+      onclick: () => confirmRestoreRemote(domain, entry),
+    }),
+    h('button', {
+      class: 'btn btn-ghost btn-sm',
+      text: 'Download',
+      onclick: () => downloadRemoteBackup(domain, entry),
+    }));
+}
+
+function remoteBackupRows(domain) {
+  const panel = backupPanels[domain];
+  if (!backupsLive()) return [];
+  const entries = panel.manifest?.entries || [];
+  if (!entries.length) return [];
+  const shown = panel.expanded ? entries : entries.slice(0, BACKUP_LIST_PREVIEW);
+  return shown.map((entry) => {
+    const meta = panel.docs[entry.id];
+    const schema = meta && meta.schemaVersion ? `v${meta.schemaVersion} · ` : '';
+    const missing = meta === null ? ' · no longer on the server' : '';
+    return settingRow({
+      emoji: '🧾',
+      title: `${reasonLabel(entry.reason)} backup`,
+      sub: `${backupWhen(entry.createdAt)} · ${schema}${formatBytes(entry.bytes)} · ${entry.id}${missing}`,
+      control: backupButtons(domain, entry),
+    });
+  });
+}
+
+function localBackupRows(domain) {
+  const panel = backupPanels[domain];
+  const status = panel.localStatus;
+  if (status && !status.available) {
+    return [settingRow({ emoji: '⚠️', title: 'Local device backups unavailable', sub: status.reason })];
+  }
+  const records = panel.local || [];
+  if (!records.length) {
+    return [settingRow({
+      emoji: '💾',
+      title: 'Local device backups',
+      sub: panel.loading && !panel.at
+        ? 'Loading…'
+        : 'None yet — one is saved on this device before a remote snapshot replaces local data or before an import/clear.',
+    })];
+  }
+  const shown = panel.expanded ? records : records.slice(0, BACKUP_LIST_PREVIEW);
+  return shown.map((record) => settingRow({
+    emoji: '💾',
+    title: `Local backup · ${reasonLabel(record.reason, true)}`,
+    sub: `${backupWhen(record.createdAt)} · ${record.schemaVersion ? `v${record.schemaVersion} · ` : ''}${formatBytes(record.bytes)} · saved on this device`,
+    control: h('div', { class: 'row backup-actions', style: { gap: '6px' } },
+      h('button', {
+        class: 'btn btn-outline btn-sm',
+        text: 'Restore',
+        onclick: () => confirmRestoreLocal(domain, record),
+      }),
+      h('button', {
+        class: 'btn btn-ghost btn-sm',
+        text: 'Download',
+        onclick: () => downloadLocalBackup(domain, record),
+      })),
+  }));
+}
+
+function totalBackups(panel) {
+  return (backupsLive() ? (panel.manifest?.entries || []).length : 0) + (panel.local || []).length;
+}
+
+function hiddenBackups(panel) {
+  const remote = backupsLive() ? (panel.manifest?.entries || []).length : 0;
+  const local = (panel.local || []).length;
+  const shown = BACKUP_LIST_PREVIEW;
+  return Math.max(0, remote - shown) + Math.max(0, local - shown);
+}
+
+function backupGroup(domain) {
+  const panel = backupPanels[domain];
+  if (!panel.at && !panel.loading) loadBackupsSoon(domain);
+  const label = domainLabel(domain);
+  const rows = [];
+  const rulesWarning = backupRulesWarning(domain);
+  if (rulesWarning) rows.push(rulesWarning);
+  const warning = backupWarning(domain);
+  if (warning) rows.push(warning);
+  rows.push(settingRow({
+    emoji: '🛟',
+    title: `Backups · ${label}`,
+    sub: backupPanelSub(domain),
+    control: h('button', {
+      class: 'btn btn-primary btn-sm',
+      text: 'Backup now',
+      disabled: !backupsLive() || panel.loading,
+      onclick: () => backupNowAction(domain),
+    }),
+  }));
+  rows.push(...remoteBackupRows(domain));
+  rows.push(...localBackupRows(domain));
+  if (hiddenBackups(panel) > 0 || (panel.expanded && totalBackups(panel) > BACKUP_LIST_PREVIEW)) {
+    rows.push(h('div', { class: 'backup-show-all' },
+      h('button', {
+        class: 'btn btn-ghost btn-sm',
+        text: panel.expanded ? 'Show fewer backups' : `Show all ${totalBackups(panel)} backups`,
+        onclick: () => { panel.expanded = !panel.expanded; requestRender(); },
+      })));
+  }
+  return group(rows);
+}
+
+// --------------------------------------------------------- backup actions
+
+/** Safety backup of the current cloud copy before a clear; false aborts it. */
+async function createSafetyBackup(domain) {
+  if (!backupsLive()) return true;
+  try {
+    await backupNow(backupUid(), domain, BACKUP_REASONS.MANUAL);
+    return true;
+  } catch (err) {
+    const message = err?.message || String(err);
+    if (/Nothing to back up/.test(message)) return true; // domain empty: nothing to lose
+    toast(`Could not create a safety backup first: ${message}`, 'error');
+    return false;
+  }
+}
+
+/**
+ * Explicit destructive replacement (import / clear / local restore): mark the
+ * next publish as an allowed destructive write, apply the change locally and
+ * flush immediately, then clear the one-shot bypass whatever happened.
+ */
+async function applyExplicitReplacement(domain, applyFn, successMessage) {
+  beginDestructiveWrite(domain, { reason: BACKUP_REASONS.PRE_IMPORT, forceBackup: true });
+  try {
+    applyFn();
+    await flushPublish();
+  } finally {
+    if (store.domains[domain].destructive) cancelDestructiveWrite(domain);
+  }
+  const error = store.domains[domain].publishError;
+  if (error) toast(error, 'error');
+  else toast(successMessage);
+  await loadBackups(domain, { force: true });
+  return true;
+}
+
+async function backupNowAction(domain) {
+  if (!backupsLive()) {
+    toast('Sign in to create cloud backups.');
+    return;
+  }
+  const label = domainLabel(domain);
+  try {
+    const result = await backupNow(backupUid(), domain, BACKUP_REASONS.MANUAL);
+    if (result.skipped) toast(`No changes since the last ${label} backup — nothing to duplicate.`);
+    else toast(`${label} backup created`);
+  } catch (err) {
+    toast(err?.message || 'Backup failed', 'error');
+  }
+  await loadBackups(domain, { force: true });
+}
+
+function confirmRestoreRemote(domain, entry) {
+  const label = domainLabel(domain);
+  dialog({
+    title: `Restore ${label} backup?`,
+    body: h('div', null,
+      h('p', { style: { margin: '0 0 8px' }, text: `The ${label} data in the cloud and on every device is replaced with this backup (${backupWhen(entry.createdAt)}, ${formatBytes(entry.bytes)}).` }),
+      h('p', { class: 'small muted', style: { margin: '0 0 8px' }, text: 'A safety backup of the current cloud data is created first (pre_restore). The other domain is untouched.' }),
+      h('p', { class: 'small muted', style: { margin: 0 }, text: 'Restore is an explicit action, so the sync safety guard does not block it.' })),
+    actions: [
+      { label: 'Cancel', kind: 'ghost' },
+      {
+        label: 'Restore',
+        kind: 'danger',
+        onClick: async () => {
+          try {
+            const result = await restoreBackup(backupUid(), domain, entry.id);
+            store.pullOnly(domain, result.snapshot);
+            toast(`${label} restored from backup`);
+            await loadBackups(domain, { force: true });
+          } catch (err) {
+            toast(err?.message || 'Restore failed', 'error');
+          }
+        },
+      },
+    ],
+  });
+}
+
+async function downloadRemoteBackup(domain, entry) {
+  try {
+    const backup = await getBackup(backupUid(), domain, entry.id);
+    if (!backup || !backup.snapshot) {
+      toast('That backup no longer exists on the server (it may have been pruned).', 'error');
+      await loadBackups(domain, { force: true });
+      return;
+    }
+    download(`90d-${domainLabel(domain)}-backup-${entry.id}.json`, JSON.stringify(backup.snapshot, null, 2));
+    toast('Backup downloaded');
+  } catch (err) {
+    toast(err?.message || 'Download failed', 'error');
+  }
+}
+
+function confirmRestoreLocal(domain, record) {
+  const label = domainLabel(domain);
+  dialog({
+    title: `Restore this device's ${label} backup?`,
+    body: h('div', null,
+      h('p', { style: { margin: '0 0 8px' }, text: `This device's ${label} data is replaced with the local backup from ${backupWhen(record.createdAt)} and synced to the cloud.` }),
+      h('p', { class: 'small muted', style: { margin: 0 }, text: 'A fresh local backup and a pre-import cloud backup are created first, so this is reversible.' })),
+    actions: [
+      { label: 'Cancel', kind: 'ghost' },
+      {
+        label: 'Restore',
+        kind: 'danger',
+        onClick: async () => {
+          if (!record.wire) {
+            toast('That local backup is incomplete.', 'error');
+            return;
+          }
+          await applyExplicitReplacement(domain, () => {
+            if (domain === DOMAINS.HOBBY) importHobbiesData(record.wire);
+            else importManagementData(record.wire);
+          }, `${label} restored from a local backup`);
+        },
+      },
+    ],
+  });
+}
+
+function downloadLocalBackup(domain, record) {
+  download(`90d-${domainLabel(domain)}-local-backup-${record.id}.json`, JSON.stringify(record.wire, null, 2));
+  toast('Local backup downloaded');
 }
 
 // ------------------------------------------------------------------ appearance
@@ -344,8 +735,8 @@ function hobbiesDataGroup() {
     settingRow({
       emoji: '🗄️',
       title: 'Schema version',
-      sub: 'Two independent versioned sync documents (hobbies + management).',
-      control: h('span', { class: 'badge badge-neutral', text: 'v11' }),
+      sub: 'Two independent versioned sync documents (hobbies + management), with versioned backups.',
+      control: h('span', { class: 'badge badge-neutral', text: 'v12' }),
     }),
   ]);
 }
@@ -377,10 +768,28 @@ function openClearEverythingDialog() {
       {
         label: 'Delete everything',
         kind: 'danger',
-        onClick: () => {
+        onClick: async () => {
+          for (const domain of [DOMAINS.HOBBY, DOMAINS.MANAGEMENT]) {
+            const backedUp = await createSafetyBackup(domain);
+            if (!backedUp) return false; // keep the dialog open
+          }
+          beginDestructiveWrite(DOMAINS.HOBBY, { reason: BACKUP_REASONS.PRE_IMPORT, forceBackup: false });
+          beginDestructiveWrite(DOMAINS.MANAGEMENT, { reason: BACKUP_REASONS.PRE_IMPORT, forceBackup: false });
           clearHobbiesData();
           clearManagementData();
-          toast('All data deleted');
+          try {
+            await flushPublish();
+          } finally {
+            if (store.domains[DOMAINS.HOBBY].destructive) cancelDestructiveWrite(DOMAINS.HOBBY);
+            if (store.domains[DOMAINS.MANAGEMENT].destructive) cancelDestructiveWrite(DOMAINS.MANAGEMENT);
+          }
+          const failure = store.domains[DOMAINS.HOBBY].publishError || store.domains[DOMAINS.MANAGEMENT].publishError;
+          if (failure) toast(failure, 'error');
+          else toast('All data deleted');
+          await Promise.all([
+            loadBackups(DOMAINS.HOBBY, { force: true }),
+            loadBackups(DOMAINS.MANAGEMENT, { force: true }),
+          ]);
         },
       },
     ],
@@ -425,6 +834,9 @@ export function settingsScreen() {
         sub: 'Projects, tickets, notes and checklist rows sync in a separate document with its own status and restore.',
       },
     }),
+    h('div', { class: 'group-label', text: 'Backups' }),
+    backupGroup(DOMAINS.HOBBY),
+    backupGroup(DOMAINS.MANAGEMENT),
     themeGroup(),
     challengeGroup(),
     h('div', { class: 'group-label', text: 'Hobbies data' }),
