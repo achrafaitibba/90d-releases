@@ -1,15 +1,43 @@
-// Project board — label filter bar + one column per editable status.
+// Project board — priority + label filter bar + one column per editable status.
 
-import { h, requestRender } from '../dom.js';
+import { h, requestRender, toast } from '../dom.js';
 import { icon } from '../icons.js';
 import { datetimeLabel, relativeTime } from '../dates.js';
 import { header, labelChip, labelChips, priorityBadge } from '../components.js';
-import { noteProgress, reorderTicket, store, ticketsForStatus } from '../store.js';
+import {
+  noteProgress, reorderTicket, setProjectPinned, store, ticketMatchesFilters, ticketsForStatus,
+} from '../store.js';
 import { openLabelsManager, openProjectEditor, openTicketEditor } from '../project-dialogs.js';
 import { goBack, navigate } from '../router.js';
 
+// Multi-select priority filter (v13, OR over ticket.priority: 1/2/3).
+const priorityFilter = new Set();
 // Multi-select label filter (OR over ticket.labelIds); survives re-renders.
 const labelFilter = new Set();
+
+// Ticket permalinks (#/projects/<id>?ticket=<tid>) open the editor exactly once
+// per navigation. A hashchange (even to the same hash) arms it again.
+let deepLinkConsumed = '';
+if (typeof window !== 'undefined') {
+  window.addEventListener('hashchange', () => { deepLinkConsumed = ''; });
+}
+
+function openTicketFromQuery(project, query) {
+  const raw = query?.ticket;
+  if (raw == null || raw === '') return;
+  const token = `${project.id}|${raw}|${typeof location !== 'undefined' ? location.hash : ''}`;
+  if (deepLinkConsumed === token) return;
+  deepLinkConsumed = token;
+  // Defer until the board is in the DOM so the editor opens on top of it.
+  setTimeout(() => {
+    const ticket = store.db.tickets.find((t) => t.id === Number(raw) && t.projectId === project.id);
+    if (!ticket) {
+      toast('That ticket could not be found');
+      return;
+    }
+    openTicketEditor({ ticket, projectId: project.id });
+  }, 0);
+}
 
 // ---------------------------------------------------- drag & drop between statuses
 // Pointer Events drive this for every input type (a plain HTML5 dragstart never
@@ -243,47 +271,78 @@ function swallowNextClick() {
   setTimeout(() => window.removeEventListener('click', swallow, true), 500);
 }
 
-function matchesLabelFilter(ticket) {
-  if (!labelFilter.size) return true;
-  const ids = Array.isArray(ticket.labelIds) ? ticket.labelIds : [];
-  return ids.some((id) => labelFilter.has(Number(id)));
+function matchesBoardFilters(ticket) {
+  return ticketMatchesFilters(ticket, {
+    labelIds: [...labelFilter],
+    priorities: [...priorityFilter],
+  });
 }
 
-function labelFilterBar() {
-  const labels = [...store.db.labels].sort((a, b) => a.name.localeCompare(b.name));
-  if (!labels.length) return null;
-  const clear = labelFilter.size
+/** v13 priority chips: P1/P2/P3 toggle chips (multi-select, OR). */
+function priorityFilterBar() {
+  const clear = priorityFilter.size
     ? h('button', {
       type: 'button',
       class: 'chip-toggle filter-clear',
       text: 'Clear',
-      onclick: () => { labelFilter.clear(); requestRender(); },
+      onclick: () => { priorityFilter.clear(); requestRender(); },
     })
     : null;
-  return h('div', { class: 'label-row filter-bar board-label-filter' },
-    h('span', { class: 'filter-bar-label', text: 'Labels' }),
-    h('button', {
-      type: 'button',
-      class: 'chip-toggle board-labels-manage-btn',
-      title: 'Manage labels',
-      onclick: () => openLabelsManager(),
-      html: `${icon('tag', 12).outerHTML}<span>Edit</span>`,
-    }),
-    labels.map((label) => {
-      const active = labelFilter.has(label.id);
+  return h('div', { class: 'label-row filter-bar board-priority-filter' },
+    h('span', { class: 'filter-bar-label', text: 'Priority' }),
+    [1, 2, 3].map((value) => {
+      const active = priorityFilter.has(value);
       return h('button', {
         type: 'button',
-        class: `chip-toggle label-toggle ${active ? 'active' : ''}`,
-        'data-label-id': String(label.id),
+        class: `chip-toggle priority-toggle p${value} ${active ? 'active' : ''}`,
+        'data-priority': String(value),
         'aria-pressed': active ? 'true' : 'false',
+        text: `P${value}`,
         onclick: () => {
-          if (active) labelFilter.delete(label.id);
-          else labelFilter.add(label.id);
+          if (active) priorityFilter.delete(value);
+          else priorityFilter.add(value);
           requestRender();
         },
-      }, labelChip(label));
+      });
     }),
     clear);
+}
+
+function labelFilterBar() {
+  const labels = [...store.db.labels].sort((a, b) => a.name.localeCompare(b.name));
+  return h('div', null,
+    priorityFilterBar(),
+    labels.length
+      ? h('div', { class: 'label-row filter-bar board-label-filter' },
+        h('span', { class: 'filter-bar-label', text: 'Labels' }),
+        h('button', {
+          type: 'button',
+          class: 'chip-toggle board-labels-manage-btn',
+          title: 'Manage labels',
+          onclick: () => openLabelsManager(),
+          html: `${icon('tag', 12).outerHTML}<span>Edit</span>`,
+        }),
+        labels.map((label) => {
+          const active = labelFilter.has(label.id);
+          return h('button', {
+            type: 'button',
+            class: `chip-toggle label-toggle ${active ? 'active' : ''}`,
+            'data-label-id': String(label.id),
+            'aria-pressed': active ? 'true' : 'false',
+            onclick: () => {
+              if (active) labelFilter.delete(label.id);
+              else labelFilter.add(label.id);
+              requestRender();
+            },
+          }, labelChip(label));
+        }),
+        (labelFilter.size || priorityFilter.size) ? h('button', {
+          type: 'button',
+          class: 'chip-toggle filter-clear',
+          text: 'Clear filters',
+          onclick: () => { labelFilter.clear(); priorityFilter.clear(); requestRender(); },
+        }) : null)
+      : null);
 }
 
 function ticketCard(ticket) {
@@ -332,12 +391,18 @@ function ticketCard(ticket) {
 
 function statusColumn(project, status, isDefault) {
   const allTickets = ticketsForStatus(project.id, status.id);
-  const tickets = allTickets.filter(matchesLabelFilter);
-  return h('div', { class: 'board-column', 'data-status-id': String(status.id) },
+  const tickets = allTickets.filter(matchesBoardFilters);
+  const isDone = project.doneStatusId === status.id;
+  return h('div', { class: `board-column ${isDone ? 'is-done-column' : ''}`, 'data-status-id': String(status.id) },
     h('div', { class: 'board-column-head' },
       h('span', { class: 'board-column-name', text: status.name }),
       h('span', { class: 'badge badge-neutral', text: String(tickets.length) }),
-      isDefault ? h('span', { class: 'badge badge-primary', text: 'default' }) : null),
+      isDefault ? h('span', { class: 'badge badge-primary', text: 'default' }) : null,
+      isDone ? h('span', {
+        class: 'badge badge-primary board-done-marker',
+        title: 'Moving a ticket into this column marks it done',
+        text: '✓ done',
+      }) : null),
     h('div', { class: 'board-tickets' },
       tickets.length
         ? tickets.map((ticket) => ticketCard(ticket))
@@ -350,7 +415,7 @@ function statusColumn(project, status, isDefault) {
   );
 }
 
-export function projectBoardScreen(rawId) {
+export function projectBoardScreen(rawId, query = {}) {
   const project = store.db.projectsById.get(Number(rawId));
   if (!project) {
     return {
@@ -370,6 +435,14 @@ export function projectBoardScreen(rawId) {
       sub: project.description || `${project.statuses.length} statuses · ${store.db.tickets.filter((t) => t.projectId === project.id).length} tickets`,
       back: () => goBack('/projects'),
       right: [
+        h('button', {
+          class: `icon-btn project-pin-btn ${project.pinned ? 'pinned' : ''}`,
+          'aria-label': project.pinned ? `Unpin ${project.name}` : `Pin ${project.name}`,
+          'aria-pressed': project.pinned ? 'true' : 'false',
+          title: project.pinned ? 'Unpin project' : 'Pin project',
+          text: '📌',
+          onclick: () => setProjectPinned(project.id, !project.pinned),
+        }),
         note ? h('button', {
           class: 'btn btn-outline btn-sm',
           text: `Notes ${progress.done}/${progress.total}`,
@@ -384,5 +457,6 @@ export function projectBoardScreen(rawId) {
     project.statuses.length > 1 ? h('div', { class: 'board-swipe-hint', text: '← swipe sideways for more statuses →' }) : null,
     h('div', { style: { height: '16px' } }),
   );
+  openTicketFromQuery(project, query);
   return { node, wide: true };
 }

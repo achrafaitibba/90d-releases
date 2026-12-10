@@ -17,6 +17,7 @@ import {
 } from '../store.js';
 import { backupNow, getBackup, isBackupRulesError, listBackups, restoreBackup } from '../firebase.js';
 import { setThemeMode, themeMode } from '../theme.js';
+import { SNAPSHOT_SCHEMA } from '../config.js';
 
 function settingRow({ title, sub, control, emoji }) {
   return h('div', { class: 'setting-row' },
@@ -736,7 +737,7 @@ function hobbiesDataGroup() {
       emoji: '🗄️',
       title: 'Schema version',
       sub: 'Two independent versioned sync documents (hobbies + management), with versioned backups.',
-      control: h('span', { class: 'badge badge-neutral', text: 'v12' }),
+      control: h('span', { class: 'badge badge-neutral', text: `v${SNAPSHOT_SCHEMA}` }),
     }),
   ]);
 }

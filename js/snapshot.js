@@ -32,6 +32,9 @@ export function emptyDb() {
     libraryTasks: [],
     selections: new Map(),
     overrides: new Map(),
+    // v13: per-day hobby cancellations (key `hobbyId|date`) and numeric targets.
+    cancellations: new Map(),
+    targets: [],
     // Projects & notes (independent from the hobby tracker)
     projects: [],
     tickets: [],
@@ -54,6 +57,7 @@ export function emptyDb() {
     noteRowsByNote: new Map(),
     labelsById: new Map(),
     statusTemplatesById: new Map(),
+    targetsById: new Map(),
   };
 }
 
@@ -84,6 +88,7 @@ export function reindex(db) {
   }
   db.labelsById = new Map(db.labels.map((l) => [l.id, l]));
   db.statusTemplatesById = new Map(db.statusTemplates.map((t) => [t.id, t]));
+  db.targetsById = new Map(db.targets.map((t) => [t.id, t]));
   return db;
 }
 
@@ -125,6 +130,8 @@ function parseHobby(raw) {
     showCalendarStreak: Boolean(raw.showCalendarStreak),
     showChallengeStreak: raw.showChallengeStreak !== false,
     showCounter: raw.showCounter !== false,
+    // v13: only these hobbies offer a cancel action on Today.
+    cancellable: Boolean(raw.cancellable),
   };
 }
 
@@ -202,6 +209,9 @@ export function parseSnapshot(data) {
     endTimeMinutes: nullableMinutes(t.endTimeMinutes),
     preReminderMinutes: num(t.preReminderMinutes, 10),
     done: Boolean(t.done),
+    comment: t.comment || '',
+    canceled: Boolean(t.canceled),
+    cancelComment: t.cancelComment || '',
   }));
   for (const c of data?.comments || []) {
     if (!c || c.hobbyId == null || !c.date) continue;
@@ -237,6 +247,32 @@ export function parseSnapshot(data) {
       preReminderMinutes: num(o.preReminderMinutes, 10),
     });
   }
+  // v13 cancellations: identity `hobbyId|date`, absent array -> empty.
+  for (const c of data?.cancellations || []) {
+    if (!c || c.hobbyId == null || !c.date) continue;
+    db.cancellations.set(`${num(c.hobbyId)}|${c.date}`, {
+      hobbyId: num(c.hobbyId),
+      date: String(c.date),
+      comment: c.comment || '',
+      createdAt: num(c.createdAt, 0),
+      updatedAt: num(c.updatedAt, 0),
+    });
+  }
+  db.cancellations = new Map([...db.cancellations.entries()].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)));
+  // v13 targets: order is `sortOrder` then `id`; missing fields default.
+  db.targets = (data?.targets || []).map((t) => ({
+    id: num(t.id),
+    name: t.name || '',
+    icon: t.icon || '🎯',
+    unit: t.unit || '',
+    target: num(t.target, 0),
+    value: num(t.value, 0),
+    baseline: num(t.baseline, 0),
+    direction: String(t.direction || 'UP').toUpperCase() === 'DOWN' ? 'DOWN' : 'UP',
+    sortOrder: num(t.sortOrder, 0),
+    ...managementTimestamps(t, now),
+  })).filter((t) => t.id > 0)
+    .sort((a, b) => (a.sortOrder - b.sortOrder) || (a.id - b.id));
 
   // --- Projects & notes ---
   db.projects = (data?.projects || []).map((p) => ({
@@ -249,8 +285,10 @@ export function parseSnapshot(data) {
       name: st.name || 'Status',
     })),
     defaultStatusId: num(p.defaultStatusId, -1) >= 0 ? num(p.defaultStatusId) : null,
+    doneStatusId: num(p.doneStatusId, -1) >= 0 ? num(p.doneStatusId) : null,
     noteId: num(p.noteId, -1) >= 0 ? num(p.noteId) : null,
     archived: Boolean(p.archived),
+    pinned: Boolean(p.pinned),
     ...managementTimestamps(p, now),
   })).filter((p) => p.id > 0);
   db.labels = (data?.labels || []).map((l) => ({
@@ -283,6 +321,7 @@ export function parseSnapshot(data) {
     title: n.title || '',
     projectId: num(n.projectId, -1) >= 0 ? num(n.projectId) : null,
     sortOrder: num(n.sortOrder, 0),
+    pinned: Boolean(n.pinned),
     ...managementTimestamps(n, now),
   })).filter((n) => n.id > 0);
   db.noteRows = (data?.noteRows || []).map((r) => ({
@@ -355,6 +394,7 @@ export function hobbyToWire(h) {
     showCalendarStreak: h.showCalendarStreak,
     showChallengeStreak: h.showChallengeStreak,
     showCounter: h.showCounter,
+    cancellable: Boolean(h.cancellable),
   };
 }
 
@@ -368,6 +408,35 @@ export function todoToWire(t) {
     endTimeMinutes: t.endTimeMinutes == null ? -1 : t.endTimeMinutes,
     preReminderMinutes: t.preReminderMinutes,
     done: t.done,
+    comment: t.comment || '',
+    canceled: Boolean(t.canceled),
+    cancelComment: t.cancelComment || '',
+  };
+}
+
+export function cancellationToWire(c) {
+  return {
+    hobbyId: c.hobbyId,
+    date: c.date,
+    comment: c.comment || '',
+    createdAt: c.createdAt || 0,
+    updatedAt: c.updatedAt || 0,
+  };
+}
+
+export function targetToWire(t) {
+  return {
+    id: t.id,
+    name: t.name,
+    icon: t.icon || '🎯',
+    unit: t.unit || '',
+    target: Number(t.target) || 0,
+    value: Number(t.value) || 0,
+    baseline: Number(t.baseline) || 0,
+    direction: t.direction === 'DOWN' ? 'DOWN' : 'UP',
+    sortOrder: t.sortOrder || 0,
+    createdAt: t.createdAt || 0,
+    updatedAt: t.updatedAt || 0,
   };
 }
 
@@ -405,8 +474,10 @@ export function projectToWire(p) {
     color: p.color,
     statuses: p.statuses.map((st) => ({ id: st.id, name: st.name })),
     defaultStatusId: p.defaultStatusId == null ? -1 : p.defaultStatusId,
+    doneStatusId: p.doneStatusId == null ? -1 : p.doneStatusId,
     noteId: p.noteId == null ? -1 : p.noteId,
     archived: Boolean(p.archived),
+    pinned: Boolean(p.pinned),
     createdAt: p.createdAt || 0,
     updatedAt: p.updatedAt || 0,
   };
@@ -462,6 +533,7 @@ export function noteToWire(n) {
     title: n.title,
     projectId: n.projectId == null ? -1 : n.projectId,
     sortOrder: n.sortOrder || 0,
+    pinned: Boolean(n.pinned),
     createdAt: n.createdAt || 0,
     updatedAt: n.updatedAt || 0,
   };
@@ -507,6 +579,12 @@ export function serializeHobbySnapshot(db) {
     libraryTasks: db.libraryTasks.map(libraryTaskToWire),
     commonTaskSelections: selections,
     dayOverrides: [...db.overrides.values()].map(overrideToWire),
+    cancellations: [...db.cancellations.values()]
+      .sort((a, b) => (`${a.hobbyId}|${a.date}` < `${b.hobbyId}|${b.date}` ? -1 : `${a.hobbyId}|${a.date}` > `${b.hobbyId}|${b.date}` ? 1 : 0))
+      .map(cancellationToWire),
+    targets: [...db.targets]
+      .sort((a, b) => (a.sortOrder - b.sortOrder) || (a.id - b.id))
+      .map(targetToWire),
   };
 }
 
@@ -548,6 +626,12 @@ export function serializeSnapshot(db) {
     libraryTasks: db.libraryTasks.map(libraryTaskToWire),
     commonTaskSelections: selections,
     dayOverrides: [...db.overrides.values()].map(overrideToWire),
+    cancellations: [...db.cancellations.values()]
+      .sort((a, b) => (`${a.hobbyId}|${a.date}` < `${b.hobbyId}|${b.date}` ? -1 : `${a.hobbyId}|${a.date}` > `${b.hobbyId}|${b.date}` ? 1 : 0))
+      .map(cancellationToWire),
+    targets: [...db.targets]
+      .sort((a, b) => (a.sortOrder - b.sortOrder) || (a.id - b.id))
+      .map(targetToWire),
     projects: db.projects.map(projectToWire),
     tickets: db.tickets.map(ticketToWire),
     notes: db.notes.map(noteToWire),
@@ -576,6 +660,8 @@ export const EMPTY_WIRE = Object.freeze({
   libraryTasks: [],
   commonTaskSelections: [],
   dayOverrides: [],
+  cancellations: [],
+  targets: [],
   projects: [],
   tickets: [],
   notes: [],
@@ -616,6 +702,8 @@ const COLLECTIONS = [
   { name: 'libraryTasks', key: (r) => String(r.id) },
   { name: 'commonTaskSelections', key: (r) => `${r.hobbyId}|${r.date}|${r.subtaskId}` },
   { name: 'dayOverrides', key: (r) => `${r.hobbyId}|${r.date}` },
+  { name: 'cancellations', key: (r) => `${r.hobbyId}|${r.date}`, ts: (r) => Number(r.updatedAt) || 0 },
+  { name: 'targets', key: (r) => String(r.id), ts: (r) => Number(r.updatedAt) || 0 },
   { name: 'projects', key: (r) => String(r.id), ts: (r) => Number(r.updatedAt) || 0 },
   { name: 'tickets', key: (r) => String(r.id), ts: (r) => Number(r.updatedAt) || 0 },
   { name: 'notes', key: (r) => String(r.id), ts: (r) => Number(r.updatedAt) || 0 },
@@ -739,6 +827,9 @@ export function mergeThreeWay(baseWire, localWire, remoteWire, preferLocal, doma
       merged.sort((a, b) => (Number(a.sortOrder) || 0) - (Number(b.sortOrder) || 0) || (Number(a.id) || 0) - (Number(b.id) || 0));
     } else if (collection.name === 'noteRows' && merged.some((row) => row.noteId != null)) {
       merged.sort((a, b) => (a.noteId - b.noteId) || ((Number(a.order) || 0) - (Number(b.order) || 0)));
+    } else if (collection.name === 'targets') {
+      merged.sort((a, b) => ((Number(a.sortOrder) || 0) - (Number(b.sortOrder) || 0))
+        || ((Number(a.id) || 0) - (Number(b.id) || 0)));
     } else {
       merged.sort((a, b) => {
         const ka = collection.key(a);
@@ -799,7 +890,7 @@ export function backupCollectionName(domain) {
 export const DOMAIN_COLLECTIONS = Object.freeze({
   [DOMAINS.HOBBY]: Object.freeze([
     'hobbies', 'subtasks', 'logs', 'reviews', 'todos', 'comments', 'libraryTasks',
-    'commonTaskSelections', 'dayOverrides',
+    'commonTaskSelections', 'dayOverrides', 'cancellations', 'targets',
   ]),
   [DOMAINS.MANAGEMENT]: Object.freeze([
     'projects', 'tickets', 'notes', 'noteRows', 'labels', 'statusTemplates',

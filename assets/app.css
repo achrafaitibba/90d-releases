@@ -1322,3 +1322,83 @@ body.board-dragging, body.board-dragging * { cursor: grabbing !important; }
 .backup-rules-title { font-size: 13.5px; font-weight: 700; color: var(--amber-text); }
 .backup-rules-body { font-size: 12.5px; line-height: 1.5; color: var(--text); overflow-wrap: anywhere; }
 .backup-rules-hint { font-size: 12px; line-height: 1.45; color: var(--text-2); }
+
+/* ============================================================ v13 features */
+
+/* -- feature 1: project done status ------------------------------------- */
+.project-card { cursor: pointer; }
+.project-card.pinned { border-color: var(--primary); }
+.board-column.is-done-column { border-color: var(--primary-soft); }
+.board-column.is-done-column .board-column-head { border-bottom-color: var(--primary-soft); }
+.board-done-marker { font-weight: 700; }
+
+/* -- feature 2: priority filter chips ----------------------------------- */
+.priority-toggle { font-size: 11.5px; font-weight: 700; padding: 4px 11px; }
+.priority-toggle.p1 { color: #0369a1; }
+.priority-toggle.p2 { color: #b45309; }
+.priority-toggle.p3 { color: #b91c1c; }
+.priority-toggle.active.p1 { border-color: #0369a1; box-shadow: 0 0 0 1px rgba(3, 105, 161, 0.35); }
+.priority-toggle.active.p2 { border-color: #b45309; box-shadow: 0 0 0 1px rgba(180, 83, 9, 0.35); }
+.priority-toggle.active.p3 { border-color: #b91c1c; box-shadow: 0 0 0 1px rgba(185, 28, 28, 0.35); }
+
+/* -- features 4/5/7: cancellations + custom task cards ------------------ */
+.hobby-card.canceled, .card.hobby-card.canceled {
+  border-style: dashed;
+  background: var(--surface-2);
+  opacity: 0.92;
+}
+.canceled-badge { flex: 0 0 auto; }
+.canceled-info { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
+.canceled-comment { font-size: 13px; color: var(--text-2); font-style: italic; }
+.undo-cancel-btn { align-self: flex-start; }
+.hobby-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
+.cancel-comment-input { width: 100%; }
+
+.tasks-group { margin-top: 4px; }
+.task-card .task-tile { background: var(--surface-2); }
+.task-card .hero, .task-card .hobby-name.task-done { text-decoration: line-through; color: var(--text-3); }
+.task-comment-line {
+  display: block; width: 100%; text-align: left; font: inherit; font-size: 12.5px;
+  color: var(--text-2); background: var(--surface-2); border: none; border-radius: 9px;
+  padding: 7px 10px; cursor: pointer;
+}
+.task-comment-line:hover { background: var(--primary-soft); color: var(--primary-strong); }
+.add-task-btn { align-self: center; }
+
+/* -- feature 6: targets tracker ----------------------------------------- */
+.targets-card .target-row {
+  display: flex; align-items: center; gap: 10px;
+  padding: 8px 2px; border-bottom: 1px solid var(--border);
+}
+.targets-card .target-row:last-child { border-bottom: none; }
+.targets-card .target-main { display: flex; flex-direction: column; gap: 5px; flex: 1; min-width: 0; }
+.target-title-line { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.target-name { font-size: 14px; font-weight: 700; }
+.target-direction { font-size: 11px; }
+.target-bar { height: 9px; border-radius: 99px; background: var(--surface-2); overflow: hidden; }
+.target-fill { height: 100%; border-radius: 99px; background: var(--primary); transition: width 0.3s ease; }
+.target-row.done .target-fill { background: var(--primary-strong, var(--primary)); }
+.target-meta { gap: 8px; }
+.target-value { font-size: 12.5px; font-weight: 600; }
+.target-pct { font-size: 11.5px; }
+.target-actions { display: flex; align-items: center; gap: 2px; flex: 0 0 auto; }
+.target-empty { text-align: left; }
+
+/* -- feature 8: pins ----------------------------------------------------- */
+.pin-marker { font-size: 12px; }
+.icon-btn.project-pin-btn, .icon-btn.note-pin-btn {
+  width: 32px; height: 32px; border-radius: 10px; font-size: 14px;
+  opacity: 0.55; filter: grayscale(1);
+}
+.icon-btn.project-pin-btn.pinned, .icon-btn.note-pin-btn.pinned {
+  opacity: 1; filter: none; border-color: var(--primary-soft); background: var(--primary-soft);
+}
+.note-card .note-pin-btn { flex: 0 0 auto; }
+
+/* -- features 10/11: copy as text + ticket permalink -------------------- */
+.copy-ticket-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.ticket-url-line {
+  display: flex; gap: 6px; margin-top: 8px; padding: 7px 9px;
+  background: var(--surface-2); border-radius: 9px; overflow-wrap: anywhere;
+}
+.ticket-url-value { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; }

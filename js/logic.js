@@ -151,6 +151,51 @@ export function effectiveTimes(db, hobby, key) {
   return { start: hobby.reminderMinutes, end: hobby.endTimeMinutes, pre: hobby.preReminderMinutes };
 }
 
+// ---------------------------------------------------- v13 cancellations
+// A per-day cancellation record makes a hobby occurrence disappear from all
+// day maths (summary, achievements, challenge counter, streaks, hobby stats).
+// Custom todos carry their own `canceled` flag instead.
+
+export function cancellationFor(db, hobbyId, date) {
+  return db?.cancellations?.get(`${Number(hobbyId)}|${date}`) || null;
+}
+
+/** True when this hobby occurrence for `date` has a cancellation record. */
+export function isHobbyCanceled(db, hobby, date) {
+  if (!hobby || !date) return false;
+  return Boolean(cancellationFor(db, hobby.id, date));
+}
+
+/** True when a custom daily task is canceled (excluded from statistics). */
+export function isTodoCanceled(todo) {
+  return Boolean(todo?.canceled);
+}
+
+/** Custom (hobby-less) tasks for a date, canceled ones included. */
+export function customTodosFor(db, key) {
+  return db.todos.filter((t) => t.date === key && t.hobbyId == null);
+}
+
+/**
+ * A day where every scheduled hobby occurrence and every custom task is
+ * canceled counts as a skipped/rest day for the global challenge streak: it
+ * neither increments the streak nor breaks it.
+ */
+export function isDayCanceled(db, key) {
+  let sawItem = false;
+  for (const hobby of db.hobbies) {
+    if (hobby.type === TYPES.OCCASIONAL) continue;
+    if (!scheduledOn(hobby, key)) continue;
+    sawItem = true;
+    if (!isHobbyCanceled(db, hobby, key)) return false;
+  }
+  for (const todo of customTodosFor(db, key)) {
+    sawItem = true;
+    if (!isTodoCanceled(todo)) return false;
+  }
+  return sawItem;
+}
+
 // --------------------------------------------------------------- log queries
 
 export function primaryLog(db, hobbyId, key) {
@@ -231,6 +276,7 @@ export function computeSummary(db, key) {
   for (const hobby of db.hobbies) {
     if (hobby.type === TYPES.OCCASIONAL) continue;
     if (!scheduledOn(hobby, key)) continue;
+    if (isHobbyCanceled(db, hobby, key)) continue; // v13: cancel = skip, no total
     if (hobby.type === TYPES.SUBTASKS) {
       const subs = subtasksOf(db, hobby.id);
       total += subs.length;
@@ -246,6 +292,7 @@ export function computeSummary(db, key) {
   }
   for (const t of todosFor(db, key)) {
     if (t.hobbyId == null) {
+      if (isTodoCanceled(t)) continue; // v13: canceled custom tasks are excluded
       total += 1;
       if (t.done) done += 1;
     }
@@ -302,6 +349,7 @@ export function achievementStats(db, key) {
   for (const hobby of db.hobbies) {
     if (hobby.type === TYPES.OCCASIONAL) continue;
     if (!scheduledOn(hobby, key)) continue;
+    if (isHobbyCanceled(db, hobby, key)) continue; // v13: no weight, earned or total
     const weight = hobbyWeight(hobby);
     if (hobby.type === TYPES.SUBTASKS) {
       const subs = subtasksOf(db, hobby.id);
@@ -327,6 +375,7 @@ export function achievementStats(db, key) {
   }
   for (const t of todosFor(db, key)) {
     if (t.hobbyId != null) continue; // custom tasks only
+    if (isTodoCanceled(t)) continue; // v13: canceled tasks contribute nothing
     total += 1;
     if (t.done) earned += 1;
   }
@@ -339,6 +388,7 @@ export function summaryBreakdown(db, key) {
   const parts = [];
   for (const hobby of db.hobbies) {
     if (hobby.type === TYPES.OCCASIONAL || !scheduledOn(hobby, key)) continue;
+    if (isHobbyCanceled(db, hobby, key)) continue;
     if (hobby.type === TYPES.SUBTASKS) {
       const subs = subtasksOf(db, hobby.id);
       if (!subs.length) continue;
@@ -371,7 +421,9 @@ function consecutive(db, hobby, { isEligible, floor, fromKey }) {
   let guard = 0;
   while (cursor >= floor && guard < 3700) {
     if (isEligible(cursor)) {
-      if (isDone(db, hobby, cursor)) count += 1;
+      if (isHobbyCanceled(db, hobby, cursor)) {
+        // v13: a canceled occurrence is skipped, never counted nor missed.
+      } else if (isDone(db, hobby, cursor)) count += 1;
       else break;
     }
     cursor = addDays(cursor, -1);
@@ -392,7 +444,7 @@ export function challengeTotalUpTo(db, hobby, key) {
   let cursor = start;
   let guard = 0;
   while (cursor <= key && guard < 3700) {
-    if (scheduledOn(hobby, cursor)) total += 1;
+    if (scheduledOn(hobby, cursor) && !isHobbyCanceled(db, hobby, cursor)) total += 1;
     cursor = addDays(cursor, 1);
     guard += 1;
   }
@@ -415,7 +467,7 @@ export function hobbyStreaks(db, hobby) {
     let cursor = start;
     let guard = 0;
     while (cursor <= today && guard < 3700) {
-      if (scheduledOn(hobby, cursor) && isDone(db, hobby, cursor)) challengeDone += 1;
+      if (scheduledOn(hobby, cursor) && !isHobbyCanceled(db, hobby, cursor) && isDone(db, hobby, cursor)) challengeDone += 1;
       cursor = addDays(cursor, 1);
       guard += 1;
     }
@@ -439,11 +491,15 @@ export function globalDayStreak(db) {
   if (!start) return 0;
   const today = todayKey();
   let cursor = today;
-  if (!reviewFor(db, today).completed) cursor = addDays(today, -1);
+  // A fully canceled day is skipped rather than treated as unfinished, so it
+  // does not move the cursor back the way an uncompleted today does.
+  if (!reviewFor(db, today).completed && !isDayCanceled(db, today)) cursor = addDays(today, -1);
   let count = 0;
   let guard = 0;
   while (cursor >= start && guard < 3700) {
-    if (reviewFor(db, cursor).completed) count += 1;
+    if (isDayCanceled(db, cursor)) {
+      // skipped/rest day: neither counted nor a streak breaker
+    } else if (reviewFor(db, cursor).completed) count += 1;
     else break;
     cursor = addDays(cursor, -1);
     guard += 1;
@@ -457,9 +513,11 @@ export function hobbyStats(db, hobby) {
   if (!isDone(db, hobby, today)) cursor = addDays(today, -1);
   let dayStreak = 0;
   let guard = 0;
-  let earliest = earliestLogKey(db, hobby.id) || today;
+  const earliest = earliestLogKey(db, hobby.id) || today;
   while (cursor >= earliest && guard < 3700) {
-    if (isDone(db, hobby, cursor)) dayStreak += 1;
+    if (isHobbyCanceled(db, hobby, cursor)) {
+      // skipped day
+    } else if (isDone(db, hobby, cursor)) dayStreak += 1;
     else break;
     cursor = addDays(cursor, -1);
     guard += 1;
@@ -471,7 +529,7 @@ export function hobbyStats(db, hobby) {
   cursor = cycleFrom;
   guard = 0;
   while (cursor <= today && guard < 3700) {
-    if (isDone(db, hobby, cursor)) cycleDone += 1;
+    if (!isHobbyCanceled(db, hobby, cursor) && isDone(db, hobby, cursor)) cycleDone += 1;
     cursor = addDays(cursor, 1);
     guard += 1;
   }
@@ -479,7 +537,11 @@ export function hobbyStats(db, hobby) {
   switch (hobby.type) {
     case TYPES.SUBTASKS: {
       totalDone = 0;
-      for (const l of db.logs) if (l.hobbyId === hobby.id && l.subtaskId != null && l.done) totalDone += 1;
+      for (const l of db.logs) {
+        if (l.hobbyId !== hobby.id || l.subtaskId == null || !l.done) continue;
+        if (isHobbyCanceled(db, hobby, l.date)) continue;
+        totalDone += 1;
+      }
       break;
     }
     case TYPES.COMMON_TASKS: {
@@ -487,23 +549,24 @@ export function hobbyStats(db, hobby) {
       const seen = new Set();
       for (const l of db.logs) {
         if (l.hobbyId !== hobby.id || l.subtaskId == null || !l.done) continue;
+        if (isHobbyCanceled(db, hobby, l.date)) continue;
         seen.add(l.date);
       }
       totalDone = seen.size;
       break;
     }
     case TYPES.OCCASIONAL: {
-      totalDone = db.logs.filter((l) => l.hobbyId === hobby.id && l.done).length;
+      totalDone = db.logs.filter((l) => l.hobbyId === hobby.id && l.done && !isHobbyCanceled(db, hobby, l.date)).length;
       break;
     }
     case TYPES.QUANTITY: {
-      totalDone = db.logs.filter((l) => l.hobbyId === hobby.id && l.subtaskId == null && l.done).length;
+      totalDone = db.logs.filter((l) => l.hobbyId === hobby.id && l.subtaskId == null && l.done && !isHobbyCanceled(db, hobby, l.date)).length;
       break;
     }
     default: {
       const seen = new Set();
       for (const l of db.logs) {
-        if (l.hobbyId === hobby.id && l.subtaskId == null && l.done) seen.add(l.date);
+        if (l.hobbyId === hobby.id && l.subtaskId == null && l.done && !isHobbyCanceled(db, hobby, l.date)) seen.add(l.date);
       }
       totalDone = seen.size;
     }
@@ -516,7 +579,9 @@ export function recentFractions(db, hobby, count = 7) {
   const today = todayKey();
   for (let i = count - 1; i >= 0; i -= 1) {
     const key = addDays(today, -i);
-    out.push({ key, fraction: fractionDone(db, hobby, key) });
+    const canceled = isHobbyCanceled(db, hobby, key);
+    // A canceled occurrence contributes nothing to the day's stats.
+    out.push({ key, fraction: canceled ? 0 : fractionDone(db, hobby, key), canceled });
   }
   return out;
 }
@@ -539,6 +604,7 @@ export function dayLogLines(db, key) {
   for (const hobby of db.hobbies) {
     const isOccasional = hobby.type === TYPES.OCCASIONAL;
     if (!isOccasional && !scheduledOn(hobby, key)) continue;
+    if (isHobbyCanceled(db, hobby, key)) continue; // v13: excluded from activity lines
     const logs = (db.logsByDay.get(`${hobby.id}|${key}`) || []).filter((l) => l.done);
     const subs = subtasksOf(db, hobby.id);
     const doneIds = doneSubtaskIds(db, hobby.id, key);
@@ -596,4 +662,42 @@ export function dayLogLines(db, key) {
     });
   }
   return lines;
+}
+
+
+// ------------------------------------------------------------------ targets
+// Numeric goals (weight, savings, gold, charity, expenses). Pure so both the UI
+// and the Node tests share the exact same maths (docs/FEATURES_V13.md §6).
+
+/** Clamped 0..1 progress plus done state for one target record. */
+export function targetProgress(target) {
+  const direction = target?.direction === 'DOWN' ? 'DOWN' : 'UP';
+  const goal = Number(target?.target) || 0;
+  const value = Number(target?.value) || 0;
+  const baseline = Number(target?.baseline) || 0;
+  const done = direction === 'UP' ? value >= goal : value <= goal;
+  const denom = direction === 'UP' ? goal - baseline : baseline - goal;
+  const num = direction === 'UP' ? value - baseline : baseline - value;
+  const ratio = denom > 0 ? num / denom : (done ? 1 : 0);
+  const clamped = Math.min(1, Math.max(0, ratio));
+  const pct = Math.round(clamped * 1000) / 10;
+  return { direction, target: goal, value, baseline, done, ratio: clamped, pct };
+}
+
+/** "1 250" / "82.4" / "-3" — grouped, at most two decimals, no trailing zeros. */
+export function targetNumberText(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return '0';
+  const rounded = Math.round(n * 100) / 100;
+  const sign = rounded < 0 ? '-' : '';
+  const [intPart, fracPart] = String(Math.abs(rounded)).split('.');
+  const grouped = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
+  return fracPart ? `${sign}${grouped}.${fracPart}` : `${sign}${grouped}`;
+}
+
+/** "1 250 / 5 000 MAD" (unit omitted when blank). */
+export function targetValueText(target) {
+  const unit = String(target?.unit || '').trim();
+  const text = `${targetNumberText(target?.value)} / ${targetNumberText(target?.target)}`;
+  return unit ? `${text} ${unit}` : text;
 }

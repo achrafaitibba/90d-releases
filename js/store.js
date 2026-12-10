@@ -285,6 +285,8 @@ function copyDomain(dst, src, domain) {
     dst.libraryTasks = src.libraryTasks;
     dst.selections = src.selections;
     dst.overrides = src.overrides;
+    dst.cancellations = src.cancellations;
+    dst.targets = src.targets;
     dst.challengeStart = src.challengeStart;
     dst.challengeStartUpdatedAt = src.challengeStartUpdatedAt;
     dst.quote = src.quote;
@@ -313,6 +315,12 @@ function sanitiseManagement(db) {
     .sort((a, b) => a - b) : []);
   for (const ticket of db.tickets) ticket.labelIds = clean(ticket.labelIds);
   for (const row of db.noteRows) row.labelIds = clean(row.labelIds);
+  // v13: a project's done status must always be one of its own statuses.
+  for (const project of db.projects) {
+    if (project.doneStatusId != null && !project.statuses.some((s) => s.id === project.doneStatusId)) {
+      project.doneStatusId = null;
+    }
+  }
 }
 
 export const store = {
@@ -596,6 +604,7 @@ export function blankHobbyDraft(overrides = {}) {
     showCalendarStreak: false,
     showChallengeStreak: true,
     showCounter: true,
+    cancellable: false,
     subtaskNames: [],
     ...overrides,
   };
@@ -631,6 +640,7 @@ function normaliseHobbyDraft(draft) {
     showCalendarStreak: Boolean(draft.showCalendarStreak),
     showChallengeStreak: type === TYPES.OCCASIONAL ? Boolean(draft.showChallengeStreak) : true,
     showCounter: Boolean(draft.showCounter),
+    cancellable: Boolean(draft.cancellable),
     subtaskNames: (type === TYPES.SUBTASKS || type === TYPES.COMMON_TASKS) ? trimmedSubtasks : [],
   };
 }
@@ -690,6 +700,9 @@ export function deleteHobby(id) {
     for (const key of [...db.overrides.keys()]) {
       if (Number(key.split('|')[0]) === hobbyId) db.overrides.delete(key);
     }
+    for (const key of [...db.cancellations.keys()]) {
+      if (Number(key.split('|')[0]) === hobbyId) db.cancellations.delete(key);
+    }
   });
 }
 
@@ -708,6 +721,7 @@ export function reorderHobbies(ids) {
 export function saveTodo(todo) {
   const id = todo.id == null ? nextId() : Number(todo.id);
   mutate((db) => {
+    const existing = db.todos.find((t) => t.id === id) || null;
     const record = {
       id,
       date: todo.date || todayKey(),
@@ -717,6 +731,12 @@ export function saveTodo(todo) {
       endTimeMinutes: todo.timeMinutes != null && todo.endTimeMinutes != null ? Number(todo.endTimeMinutes) : null,
       preReminderMinutes: Math.min(1440, Math.max(0, Number(todo.preReminderMinutes) || 10)),
       done: Boolean(todo.done),
+      // v13: comment + cancel state. Undefined patch values keep what is stored.
+      comment: todo.comment !== undefined ? String(todo.comment || '') : (existing?.comment || ''),
+      canceled: todo.canceled !== undefined ? Boolean(todo.canceled) : Boolean(existing?.canceled),
+      cancelComment: todo.cancelComment !== undefined
+        ? String(todo.cancelComment || '')
+        : (existing?.cancelComment || ''),
     };
     if (!record.title) return;
     const index = db.todos.findIndex((t) => t.id === id);
@@ -737,6 +757,191 @@ export function toggleTodo(id, done) {
     const todo = db.todos.find((t) => t.id === Number(id));
     if (todo) todo.done = Boolean(done);
   });
+}
+
+/** v13: edit a custom task's comment (no extra timestamp on the wire). */
+export function setTodoComment(id, comment) {
+  mutate((db) => {
+    const todo = db.todos.find((t) => t.id === Number(id));
+    if (todo) todo.comment = String(comment || '');
+  });
+}
+
+/**
+ * v13: mark a custom task canceled (or undo). Canceled tasks stay in place so
+ * Undo works, but are excluded from every statistic.
+ */
+export function setTodoCanceled(id, canceled, comment = '') {
+  mutate((db) => {
+    const todo = db.todos.find((t) => t.id === Number(id));
+    if (!todo) return;
+    todo.canceled = Boolean(canceled);
+    todo.cancelComment = canceled ? String(comment || '').trim() : '';
+  });
+}
+
+/**
+ * v13: cancel a custom task and copy it into the task library for reuse. The
+ * canceled todo stays (so Undo is possible); a second call is a no-op so the
+ * library never accumulates duplicates.
+ */
+export function cancelTodoToLibrary(id, comment = '') {
+  const todo = store.db.todos.find((t) => t.id === Number(id));
+  if (!todo || todo.canceled) return false;
+  let copied = false;
+  mutate((db) => {
+    const live = db.todos.find((t) => t.id === Number(id));
+    if (!live || live.canceled) return;
+    live.canceled = true;
+    live.cancelComment = String(comment || '').trim();
+    db.libraryTasks.push({
+      id: nextId(),
+      title: live.title,
+      timeMinutes: live.timeMinutes,
+      endTimeMinutes: live.endTimeMinutes,
+      preReminderMinutes: live.preReminderMinutes,
+      details: live.comment || '',
+      createdAt: Date.now(),
+    });
+    copied = true;
+  });
+  return copied;
+}
+
+// ------------------------------------------------- v13 hobby cancellations
+
+/** Cancel one hobby occurrence for a date (comment is optional). */
+export function cancelHobbyOccurrence(hobbyId, date, comment = '') {
+  const key = `${Number(hobbyId)}|${date}`;
+  const now = Date.now();
+  mutate((db) => {
+    const existing = db.cancellations.get(key);
+    db.cancellations.set(key, {
+      hobbyId: Number(hobbyId),
+      date: String(date),
+      comment: String(comment || '').trim(),
+      createdAt: existing?.createdAt || now,
+      updatedAt: now,
+    });
+  });
+}
+
+/** Undo a hobby cancellation (the occurrence counts again). */
+export function uncancelHobbyOccurrence(hobbyId, date) {
+  mutate((db) => {
+    db.cancellations.delete(`${Number(hobbyId)}|${date}`);
+  });
+}
+
+// ---------------------------------------------------------------- targets
+// Numeric goals live in the hobbies domain (see docs/FEATURES_V13.md §6).
+// Validation is shared with the editor: non-blank name (<= 60), finite numbers,
+// direction UP/DOWN, unit trimmed to 12 characters.
+
+export const TARGET_NAME_MAX = 60;
+export const TARGET_UNIT_MAX = 12;
+export const TARGET_DEFAULT_ICON = '🎯';
+
+function finiteNumber(value, fallback) {
+  if (value == null || value === '') return fallback;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
+function normaliseTargetDraft(draft = {}) {
+  const name = String(draft.name ?? '').trim();
+  if (!name || name.length > TARGET_NAME_MAX) return null;
+  const goal = finiteNumber(draft.target, 0);
+  const value = finiteNumber(draft.value, 0);
+  const baseline = finiteNumber(draft.baseline, 0);
+  if (goal == null || value == null || baseline == null) return null;
+  const icon = String(draft.icon ?? '').trim();
+  return {
+    name,
+    icon: (icon || TARGET_DEFAULT_ICON).slice(0, 8),
+    unit: String(draft.unit ?? '').trim().slice(0, TARGET_UNIT_MAX),
+    target: goal,
+    value,
+    baseline,
+    direction: String(draft.direction || 'UP').toUpperCase() === 'DOWN' ? 'DOWN' : 'UP',
+  };
+}
+
+/** Create a target; returns its id or -1 when the draft is invalid. */
+export function createTarget(draft = {}) {
+  const clean = normaliseTargetDraft(draft);
+  if (!clean) return -1;
+  let createdId = -1;
+  mutate((db) => {
+    const at = timestamp();
+    const target = {
+      ...clean,
+      id: nextId(),
+      sortOrder: db.targets.reduce((max, t) => Math.max(max, Number(t.sortOrder) || 0), -1) + 1,
+      createdAt: at,
+      updatedAt: at,
+    };
+    db.targets.push(target);
+    createdId = target.id;
+  });
+  return createdId;
+}
+
+/** Patch name/icon/unit/target/value/baseline/direction; false when invalid. */
+export function updateTarget(id, patch = {}) {
+  const target = store.db.targetsById.get(Number(id));
+  if (!target) return false;
+  const merged = { ...target, ...patch };
+  const clean = normaliseTargetDraft(merged);
+  if (!clean) return false;
+  mutate((db) => {
+    const live = db.targetsById.get(Number(id));
+    if (!live) return;
+    Object.assign(live, clean, { updatedAt: timestamp() });
+  });
+  return true;
+}
+
+/** Set only the current value; false for a non-finite value. */
+export function setTargetValue(id, value) {
+  const n = finiteNumber(value, null);
+  if (n == null) return false;
+  const target = store.db.targetsById.get(Number(id));
+  if (!target) return false;
+  if (target.value === n) return true; // Android parity: no redundant write
+  mutate((db) => {
+    const live = db.targetsById.get(Number(id));
+    if (!live) return;
+    live.value = n;
+    live.updatedAt = timestamp();
+  });
+  return true;
+}
+
+/** Reset the current value back to the baseline (starting value). */
+export function resetTarget(id) {
+  const target = store.db.targetsById.get(Number(id));
+  if (!target) return false;
+  if (target.value === target.baseline) return true; // nothing to reset
+  mutate((db) => {
+    const live = db.targetsById.get(Number(id));
+    if (!live) return;
+    live.value = live.baseline;
+    live.updatedAt = timestamp();
+  });
+  return true;
+}
+
+export function deleteTarget(id) {
+  mutate((db) => {
+    db.targets = db.targets.filter((t) => t.id !== Number(id));
+  });
+}
+
+/** Targets in display order (`sortOrder` then id). */
+export function targetsSorted() {
+  return [...store.db.targets].sort((a, b) => ((Number(a.sortOrder) || 0) - (Number(b.sortOrder) || 0))
+    || (a.id - b.id));
 }
 
 // -------------------------------------------------------------- task library
@@ -1021,6 +1226,8 @@ export function resetTracking() {
     db.logs = [];
     db.reviews.clear();
     db.comments.clear();
+    // v13: cancellations are per-day tracking records (Android parity).
+    db.cancellations.clear();
   });
 }
 
@@ -1037,6 +1244,8 @@ export function clearAllData() {
     db.libraryTasks = [];
     db.selections.clear();
     db.overrides.clear();
+    db.cancellations.clear();
+    db.targets = [];
   });
 }
 
@@ -1219,8 +1428,12 @@ export function createProject(draft = {}) {
       defaultStatusId: statuses.some((s) => s.id === Number(draft.defaultStatusId))
         ? Number(draft.defaultStatusId)
         : statuses[0].id,
+      doneStatusId: statuses.some((s) => s.id === Number(draft.doneStatusId))
+        ? Number(draft.doneStatusId)
+        : null,
       noteId,
       archived: false,
+      pinned: Boolean(draft.pinned),
       createdAt: at,
       updatedAt: at,
     };
@@ -1255,6 +1468,7 @@ export function updateProject(id, patch = {}) {
     if (patch.description != null) project.description = String(patch.description).trim();
     if (patch.color) project.color = patch.color;
     if (patch.archived != null) project.archived = Boolean(patch.archived);
+    if (patch.pinned != null) project.pinned = Boolean(patch.pinned);
     if (Array.isArray(patch.statuses) && patch.statuses.length) {
       const oldIds = new Set(project.statuses.map((s) => s.id));
       project.statuses = patch.statuses.map((s) => ({
@@ -1266,6 +1480,8 @@ export function updateProject(id, patch = {}) {
         ? Number(patch.defaultStatusId)
         : project.statuses[0].id;
       if (!newIds.has(project.defaultStatusId)) project.defaultStatusId = fallback;
+      // v13: deleting the done status clears it (same rule as the default one).
+      if (project.doneStatusId != null && !newIds.has(project.doneStatusId)) project.doneStatusId = null;
       // Tickets whose status disappeared move to the default status.
       for (const ticket of db.tickets) {
         if (ticket.projectId !== project.id) continue;
@@ -1278,10 +1494,20 @@ export function updateProject(id, patch = {}) {
       if (patch.defaultStatusId && newIds.has(Number(patch.defaultStatusId))) {
         project.defaultStatusId = Number(patch.defaultStatusId);
       }
+      if (patch.doneStatusId !== undefined) {
+        if (patch.doneStatusId == null) project.doneStatusId = null;
+        else if (newIds.has(Number(patch.doneStatusId))) project.doneStatusId = Number(patch.doneStatusId);
+      }
       void oldIds;
     } else if (patch.defaultStatusId != null) {
       const wanted = Number(patch.defaultStatusId);
       if (project.statuses.some((s) => s.id === wanted)) project.defaultStatusId = wanted;
+    }
+    if (patch.doneStatusId !== undefined) {
+      if (patch.doneStatusId == null) project.doneStatusId = null;
+      else if (project.statuses.some((s) => s.id === Number(patch.doneStatusId))) {
+        project.doneStatusId = Number(patch.doneStatusId);
+      }
     }
     project.updatedAt = at;
     if (renamedTo && project.noteId) {
@@ -1325,7 +1551,8 @@ export function createTicket(projectId, draft = {}) {
       description: (draft.description || '').trim(),
       statusId,
       order: nextOrderForStatus(db, project.id, statusId),
-      done: Boolean(draft.done),
+      // v13: a ticket created in the done status is done unless `done` is explicit.
+      done: draft.done != null ? Boolean(draft.done) : statusId === project.doneStatusId,
       noteRowId: null,
       priority: clampPriority(draft.priority),
       labelIds: sanitiseLabelIds(db, draft.labelIds),
@@ -1352,7 +1579,13 @@ export function updateTicket(id, patch = {}) {
       if (title) { ticket.title = title; changed = true; }
     }
     if (patch.description != null) { ticket.description = String(patch.description).trim(); changed = true; }
-    if (patch.done != null) { ticket.done = Boolean(patch.done); changed = true; }
+    // v13: `done` is a patch, not an unconditional write — the editors always
+    // submit the form value, so a value equal to the stored flag is not an
+    // explicit change. This lets a status move into the done column auto-complete
+    // the ticket while a real user toggle always wins (Android parity).
+    const donePatch = patch.done == null ? null : Boolean(patch.done);
+    const explicitDone = donePatch != null && donePatch !== ticket.done;
+    if (explicitDone) { ticket.done = donePatch; changed = true; }
     if (patch.priority != null) {
       const priority = clampPriority(patch.priority);
       if (priority !== ticket.priority) { ticket.priority = priority; changed = true; }
@@ -1375,8 +1608,14 @@ export function updateTicket(id, patch = {}) {
     if (patch.statusId != null && project) {
       const statusId = validStatusId(project, patch.statusId);
       if (statusId !== ticket.statusId) {
+        const previousStatusId = ticket.statusId;
         ticket.statusId = statusId;
         ticket.order = nextOrderForStatus(db, project.id, statusId);
+        // v13: moving into the project's done status auto-checks `done`, unless
+        // the caller explicitly flipped the flag in the same edit.
+        if (!explicitDone && statusId !== previousStatusId && statusId === project.doneStatusId) {
+          ticket.done = true;
+        }
         changed = true;
       }
     }
@@ -1398,6 +1637,11 @@ export function updateTicket(id, patch = {}) {
 
 export function moveTicket(id, statusId) {
   updateTicket(id, { statusId });
+}
+
+/** v13: explicit done checkbox (stays independent from the status column). */
+export function setTicketDone(id, done) {
+  updateTicket(id, { done: Boolean(done) });
 }
 
 /** One column's tickets in board order (stable: order, then id). */
@@ -1450,10 +1694,16 @@ export function reorderTicket(id, statusId, beforeTicketId = null) {
     next.forEach((t, index) => { if (t.order !== index) t.order = index; });
     if (source !== targetStatusId) {
       live.statusId = targetStatusId;
+      // v13: dropping into the done column auto-checks `done`.
+      const project = db.projectsById.get(live.projectId);
+      if (project && targetStatusId === project.doneStatusId) live.done = true;
       live.updatedAt = at;
       // Mirror the normal status update onto the linked project-note row.
       const row = live.noteRowId ? db.noteRows.find((r) => r.id === live.noteRowId) : null;
-      if (row) row.updatedAt = at;
+      if (row) {
+        row.done = live.done;
+        row.updatedAt = at;
+      }
       // The ticket just left its old column: densify the remaining orders.
       orderedTicketsFor(db, live.projectId, source).forEach((t, index) => { if (t.order !== index) t.order = index; });
     }
@@ -1483,10 +1733,13 @@ export function moveTicketToProject(ticketId, targetProjectId, targetStatusId = 
     const target = db.projectsById.get(projectKey);
     if (!ticket || !target) return;
     const at = timestamp();
+    const previousStatusId = ticket.statusId;
     ticket.projectId = target.id;
     ticket.statusId = targetStatusId == null
       ? validStatusId(target, null)
       : validStatusId(target, targetStatusId);
+    // v13: arriving in the target project's done status auto-checks `done`.
+    if (ticket.statusId !== previousStatusId && ticket.statusId === target.doneStatusId) ticket.done = true;
     // Appended to the end of the target column (the ticket itself is excluded).
     const column = db.tickets.filter(
       (t) => t.id !== ticket.id && t.projectId === target.id && t.statusId === ticket.statusId,
@@ -1496,6 +1749,7 @@ export function moveTicketToProject(ticketId, targetProjectId, targetStatusId = 
 
     let row = ticket.noteRowId ? db.noteRows.find((r) => r.id === ticket.noteRowId) : null;
     if (row) {
+      row.done = ticket.done;
       const targetNote = ensureProjectNote(db, target, at);
       const sourceNote = db.notesById.get(row.noteId);
       row.noteId = targetNote.id;
@@ -1550,7 +1804,10 @@ export function cloneTicketToProject(ticketId, targetProjectId, targetStatusId =
       description: source.description || '',
       statusId,
       order: nextOrderForStatus(db, target.id, statusId),
-      done: Boolean(source.done),
+      // v13: clone keeps the source done flag, then the done-status rule applies.
+      done: statusId !== source.statusId && statusId === target.doneStatusId
+        ? true
+        : Boolean(source.done),
       noteRowId: null,
       priority: clampPriority(source.priority),
       labelIds: sanitiseLabelIds(db, source.labelIds),
@@ -1591,6 +1848,7 @@ export function createNote(draft = {}) {
       title: (draft.title || 'Untitled note').trim() || 'Untitled note',
       projectId: null,
       sortOrder: nextNoteSortOrder(db),
+      pinned: Boolean(draft.pinned),
       createdAt: at,
       updatedAt: at,
     };
@@ -1605,12 +1863,44 @@ export function updateNote(id, patch = {}) {
   mutateManagement((db) => {
     const note = db.notesById.get(noteId);
     if (!note) return;
+    let contentChanged = false;
     if (patch.title != null) {
       const title = String(patch.title).trim();
-      if (title) note.title = title;
+      if (title && title !== note.title) { note.title = title; contentChanged = true; }
     }
-    note.updatedAt = timestamp();
+    // v13: pinning is independent metadata and must not look like an edit
+    // (it would otherwise reorder the "Last edited" notes sort).
+    if (patch.pinned != null) note.pinned = Boolean(patch.pinned);
+    if (contentChanged) note.updatedAt = timestamp();
   });
+}
+
+// ---------------------------------------------------- v13 pins (projects/notes)
+
+/** Pin/unpin a project. Pinning never bumps the project's edit timestamp. */
+export function setProjectPinned(id, pinned) {
+  const projectId = Number(id);
+  let updated = false;
+  mutateManagement((db) => {
+    const project = db.projectsById.get(projectId);
+    if (!project) return;
+    project.pinned = Boolean(pinned);
+    updated = true;
+  });
+  return updated;
+}
+
+/** Pin/unpin a note; independent from the project's own pin flag. */
+export function setNotePinned(id, pinned) {
+  const noteId = Number(id);
+  let updated = false;
+  mutateManagement((db) => {
+    const note = db.notesById.get(noteId);
+    if (!note) return;
+    note.pinned = Boolean(pinned);
+    updated = true;
+  });
+  return updated;
 }
 
 export function deleteNote(id) {
@@ -1813,6 +2103,81 @@ export function moveNoteToProject(noteId, projectId) {
   moveNoteRowsToProject(noteId, projectId, rows);
 }
 
+/**
+ * v13: turn a standalone note into a project (`docs/FEATURES_V13.md` §4).
+ *
+ * The same note record becomes the project's note (identity kept), every
+ * non-blank row becomes a ticket in the project's first/default status and the
+ * row keeps its ticket id. Returns the new project id, or -1 when the note is
+ * unknown or already belongs to a project. A blank title promotes as
+ * `Untitled note`.
+ */
+export function promoteNoteToProject(noteId) {
+  const key = Number(noteId);
+  const existing = store.db.notesById.get(key);
+  if (!existing || existing.projectId != null) return -1;
+  let projectId = -1;
+  mutateManagement((db) => {
+    const note = db.notesById.get(key);
+    if (!note || note.projectId != null) return;
+    const at = timestamp();
+    const statuses = defaultStatuses();
+    const project = {
+      id: nextId(),
+      name: String(note.title || '').trim() || 'Untitled note',
+      description: '',
+      color: '#16A34A',
+      statuses,
+      defaultStatusId: statuses[0].id,
+      doneStatusId: null,
+      noteId: note.id,
+      archived: false,
+      pinned: false,
+      createdAt: at,
+      updatedAt: at,
+    };
+    db.projects.push(project);
+    // Keep the note's identity: it becomes the project's note. Same record, no
+    // new note; like Android, promoting clears its own pin flag.
+    note.projectId = project.id;
+    note.updatedAt = at;
+    note.pinned = false;
+
+    // Rows sorted by their manual order; ticket.order keeps the row's order
+    // value (Android parity), blank rows are deleted.
+    const rows = [...(db.noteRowsByNote.get(note.id) || [])];
+    const blankRowIds = new Set();
+    rows.forEach((row) => {
+      if (!String(row.text || '').trim()) {
+        blankRowIds.add(row.id);
+        return;
+      }
+      const ticket = {
+        id: nextId(),
+        projectId: project.id,
+        title: String(row.text).trim(),
+        description: row.details || '',
+        statusId: project.defaultStatusId,
+        order: Number(row.order) || 0,
+        done: Boolean(row.done),
+        noteRowId: row.id,
+        priority: clampPriority(row.priority),
+        labelIds: [...(row.labelIds || [])],
+        createdAt: Number(row.createdAt) || at,
+        updatedAt: at,
+      };
+      db.tickets.push(ticket);
+      row.ticketId = ticket.id;
+      row.updatedAt = at;
+    });
+    if (blankRowIds.size) {
+      db.noteRows = db.noteRows.filter((r) => !blankRowIds.has(r.id));
+    }
+    projectId = project.id;
+  });
+  return projectId;
+}
+
 // ------------------------------------------------------------------- labels
 
 /** Create (or reuse, by exact case-sensitive name) a label; -1 when invalid. */
@@ -1987,22 +2352,79 @@ const FILTER_ALL = 'ALL';
 const FILTER_STANDALONE = 'STANDALONE';
 const FILTER_PROJECT = 'PROJECT';
 
+const normaliseSelected = (values) => (Array.isArray(values) ? values : [])
+  .map(Number)
+  .filter((value) => Number.isFinite(value));
+
+/** v13 priority filter: empty selection matches everything (OR within). */
+export function matchesAnyPriority(priority, priorities) {
+  const wanted = normaliseSelected(priorities);
+  if (!wanted.length) return true;
+  return wanted.includes(clampPriority(priority));
+}
+
+/** Board filter: label group AND priority group must both match. */
+export function ticketMatchesFilters(ticket, { labelIds = [], priorities = [] } = {}) {
+  if (!ticket) return false;
+  const wantedLabels = normaliseSelected(labelIds);
+  if (wantedLabels.length) {
+    const ids = (Array.isArray(ticket.labelIds) ? ticket.labelIds : []).map(Number);
+    if (!ids.some((id) => wantedLabels.includes(id))) return false;
+  }
+  return matchesAnyPriority(ticket.priority, priorities);
+}
+
+/** Project list order: pinned first, then last activity newest first. */
+export function projectsOrdered() {
+  return [...store.db.projects]
+    .filter((project) => !project.archived)
+    .sort((a, b) => (Number(b.pinned) - Number(a.pinned))
+      || (projectLastActivityAt(b) - projectLastActivityAt(a))
+      || (b.id - a.id));
+}
+
+const noteEditedAt = (note) => Number(note.updatedAt) || Number(note.createdAt) || 0;
+const compareNotesManual = (a, b) => ((a.sortOrder ?? 0) - (b.sortOrder ?? 0))
+  || (noteEditedAt(b) - noteEditedAt(a))
+  || (b.id - a.id);
+const compareNotesEdited = (a, b) => (noteEditedAt(b) - noteEditedAt(a)) || (b.id - a.id);
+
+/** v13 notes order: pinned first (by the active mode), then unpinned. */
+export function notesSorted(mode = 'EDITED') {
+  const compare = String(mode).toUpperCase() === 'MANUAL' ? compareNotesManual : compareNotesEdited;
+  return [...store.db.notes].sort((a, b) => (Number(b.pinned) - Number(a.pinned)) || compare(a, b));
+}
+
+/** Full manual order ids, used by the notes reorder arrows. */
+export function notesManualOrderIds() {
+  return [...store.db.notes].sort(compareNotesManual).map((note) => note.id);
+}
+
+export { noteEditedAt, compareNotesManual, compareNotesEdited };
+
 /**
  * Notes search/filter selector: case-insensitive query over the note title, its
  * rows' text and its project name; All/Standalone/Project filter; label ids are
  * an OR match against the note rows' labels.
  */
 export function noteMatchesQuery(note, options = {}) {
-  const { query = '', filter = FILTER_ALL, labelIds = [] } = options || {};
+  const {
+    query = '', filter = FILTER_ALL, labelIds = [], priorities = [],
+  } = options || {};
   if (!note) return false;
   const kind = String(filter || FILTER_ALL).toUpperCase();
   if (kind === FILTER_STANDALONE && note.projectId != null) return false;
   if (kind === FILTER_PROJECT && note.projectId == null) return false;
 
-  const wanted = (Array.isArray(labelIds) ? labelIds : []).map(Number).filter((id) => Number.isFinite(id));
+  const wanted = normaliseSelected(labelIds);
   if (wanted.length) {
     const own = noteLabelIds(note.id);
     if (!wanted.some((id) => own.has(id))) return false;
+  }
+  // v13: priority filter over the note's rows (OR), same group rule as labels.
+  const wantedPriorities = normaliseSelected(priorities);
+  if (wantedPriorities.length) {
+    if (!noteRows(note.id).some((row) => matchesAnyPriority(row.priority, wantedPriorities))) return false;
   }
 
   const needle = String(query || '').trim().toLowerCase();
@@ -2028,6 +2450,8 @@ export function clearHobbiesData() {
     db.libraryTasks = [];
     db.selections.clear();
     db.overrides.clear();
+    db.cancellations.clear();
+    db.targets = [];
     db.challengeStart = null;
     db.challengeStartUpdatedAt = timestamp();
   });
@@ -2060,6 +2484,8 @@ export function importHobbiesData(data) {
     db.libraryTasks = parsed.libraryTasks;
     db.selections = parsed.selections;
     db.overrides = parsed.overrides;
+    db.cancellations = parsed.cancellations;
+    db.targets = parsed.targets;
     db.challengeStart = parsed.challengeStart;
     db.challengeStartUpdatedAt = parsed.challengeStartUpdatedAt;
     db.quote = parsed.quote || '';

@@ -7,7 +7,7 @@ import { icon } from './icons.js';
 import { datetimeLabel, fromDatetimeLocalValue, toDatetimeLocalValue } from './dates.js';
 import { labelChip, priorityBadge } from './components.js';
 import { copyText } from './clipboard.js';
-import { ticketAsText } from './ticket-text.js';
+import { ticketAsText, ticketUrl } from './ticket-text.js';
 import {
   LABEL_COLORS, cloneTicketToProject, createLabel, createProject, createTicket,
   defaultStatuses, deleteProject, deleteStatusTemplate, deleteTicket,
@@ -201,14 +201,38 @@ export function openProjectEditor({ project = null, onSaved } = {}) {
     color: project?.color || '#16A34A',
     statuses: (project?.statuses?.length ? project.statuses : defaultStatuses()).map((s) => ({ ...s })),
     defaultStatusId: project?.defaultStatusId ?? null,
+    // v13: optional "done" status; moving a ticket into it auto-checks done.
+    doneStatusId: project?.doneStatusId ?? null,
   };
   if (!state.defaultStatusId || !state.statuses.some((s) => s.id === state.defaultStatusId)) {
     state.defaultStatusId = state.statuses[0].id;
+  }
+  if (state.doneStatusId != null && !state.statuses.some((s) => s.id === state.doneStatusId)) {
+    state.doneStatusId = null;
   }
   const newStatusId = () => Date.now() * 1000 + Math.floor(Math.random() * 1000);
 
   const colorRow = h('div', { class: 'swatches' });
   const statusList = h('div', { class: 'stack', style: { gap: '6px' } });
+  // v13 Done-status picker (None + status names), kept in sync with the list.
+  const doneSelect = h('select', { class: 'project-done-status-select', 'aria-label': 'Done status' });
+  const renderDoneOptions = () => {
+    const previous = state.doneStatusId == null ? '-1' : String(state.doneStatusId);
+    doneSelect.replaceChildren(
+      h('option', { value: '-1', text: 'None' }),
+      ...state.statuses.map((status) => h('option', {
+        value: String(status.id),
+        text: status.name.trim() || 'Status',
+      })),
+    );
+    const exists = state.doneStatusId != null && state.statuses.some((s) => s.id === state.doneStatusId);
+    if (!exists) state.doneStatusId = null;
+    doneSelect.value = state.doneStatusId == null ? '-1' : String(state.doneStatusId);
+    void previous;
+  };
+  doneSelect.addEventListener('change', () => {
+    state.doneStatusId = doneSelect.value === '-1' ? null : Number(doneSelect.value);
+  });
 
   const renderStatuses = () => {
     colorRow.replaceChildren(...COLORS.map((color) => h('button', {
@@ -220,7 +244,7 @@ export function openProjectEditor({ project = null, onSaved } = {}) {
     })));
     statusList.replaceChildren(...state.statuses.map((status, index) => {
       const input = h('input', { type: 'text', value: status.name, maxlength: '40' });
-      input.addEventListener('input', () => { status.name = input.value; });
+      input.addEventListener('input', () => { status.name = input.value; renderDoneOptions(); });
       const defaultChip = h('button', {
         type: 'button',
         class: `badge ${state.defaultStatusId === status.id ? 'badge-primary' : 'badge-neutral'}`,
@@ -249,6 +273,8 @@ export function openProjectEditor({ project = null, onSaved } = {}) {
             if (state.statuses.length <= 1) return;
             state.statuses.splice(index, 1);
             if (state.defaultStatusId === status.id) state.defaultStatusId = state.statuses[0].id;
+            // v13: deleting the done status clears it.
+            if (state.doneStatusId === status.id) state.doneStatusId = null;
             renderStatuses();
           },
           html: icon('trash', 14).outerHTML,
@@ -266,6 +292,7 @@ export function openProjectEditor({ project = null, onSaved } = {}) {
         },
       }),
     ]));
+    renderDoneOptions();
   };
   renderStatuses();
 
@@ -310,6 +337,10 @@ export function openProjectEditor({ project = null, onSaved } = {}) {
       name,
     }));
     state.defaultStatusId = state.statuses[0]?.id ?? null; // default = first
+    // v13: same template rule as the default status (removed id -> null).
+    if (state.doneStatusId != null && !state.statuses.some((s) => s.id === state.doneStatusId)) {
+      state.doneStatusId = null;
+    }
     renderStatuses();
     toast(`Applied template “${template.name}”`);
   };
@@ -355,6 +386,8 @@ export function openProjectEditor({ project = null, onSaved } = {}) {
     h('button', { type: 'button', class: 'btn btn-ghost btn-sm', text: 'Cancel', onclick: () => { templatePrompt.hidden = true; } }),
   );
 
+  const doneStatusField = field('Done status', doneSelect,
+    'Optional. Moving a ticket into this status marks it done automatically (the Done checkbox stays independent).');
   const templateSection = field('Status template',
     h('div', null,
       templateRow,
@@ -383,6 +416,7 @@ export function openProjectEditor({ project = null, onSaved } = {}) {
         color: state.color,
         statuses,
         defaultStatusId: state.defaultStatusId,
+        doneStatusId: state.doneStatusId,
       });
       toast('Project updated');
       if (onSaved) onSaved(project.id);
@@ -393,6 +427,7 @@ export function openProjectEditor({ project = null, onSaved } = {}) {
         color: state.color,
         statuses,
         defaultStatusId: state.defaultStatusId,
+        doneStatusId: state.doneStatusId,
       });
       toast('Project created — its note is ready');
       if (onSaved) onSaved(id);
@@ -410,6 +445,7 @@ export function openProjectEditor({ project = null, onSaved } = {}) {
       field('Colour', colorRow),
       templateSection,
       field('Statuses', statusList, 'Use the arrows to reorder, set the default status, add or remove columns. Deleting a status moves its tickets to the default status.'),
+      doneStatusField,
       isEdit ? h('div', { style: { marginTop: '14px' } },
         h('button', {
           class: 'btn btn-danger btn-sm',
@@ -459,12 +495,17 @@ export function openTicketEditor({ ticket = null, projectId, defaultStatusId = n
   const moveSection = isEdit ? moveCloneSection(ticket, project, onSaved) : null;
 
   // Copy the ticket as plain text (current, unsaved field values included) so it
-  // can be pasted into a coding agent. Same minimal format as the Android app:
-  // title line, blank line, details.
+  // can be pasted into a coding agent. Optional `[labels]` first line, then the
+  // title, a blank line and the details — identical to the Android app.
+  const currentLabelNames = () => labels.value()
+    .map((id) => store.db.labelsById.get(Number(id)))
+    .filter(Boolean)
+    .map((label) => label.name);
   const copyTicketAsText = async () => {
     const copied = await copyText(ticketAsText({
       title: titleInput.value,
       description: descInput.value,
+      labels: currentLabelNames(),
     }));
     toast(
       copied ? 'Ticket copied — paste it into your coding agent' : 'Could not copy the ticket',
@@ -472,12 +513,24 @@ export function openTicketEditor({ ticket = null, projectId, defaultStatusId = n
     );
   };
 
+  // v13: derived ticket permalink + Copy URL (existing tickets only).
+  const permalink = isEdit ? ticketUrl(project.id, ticket.id) : '';
+  const copyTicketUrl = async () => {
+    const copied = await copyText(permalink);
+    toast(copied ? 'Ticket URL copied' : 'Could not copy the ticket URL', copied ? 'info' : 'error');
+  };
   const copySection = h('div', { class: 'copy-ticket' },
-    h('button', { type: 'button', class: 'btn btn-outline btn-sm copy-ticket-btn', onclick: copyTicketAsText },
-      icon('copy', 14), h('span', { text: 'Copy as text' })),
+    h('div', { class: 'copy-ticket-actions' },
+      h('button', { type: 'button', class: 'btn btn-outline btn-sm copy-ticket-btn', onclick: copyTicketAsText },
+        icon('copy', 14), h('span', { text: 'Copy as text' })),
+      isEdit ? h('button', { type: 'button', class: 'btn btn-outline btn-sm copy-ticket-url-btn', onclick: copyTicketUrl },
+        icon('link', 14), h('span', { text: 'Copy URL' })) : null),
+    isEdit ? h('div', { class: 'ticket-url-line small muted' },
+      h('span', { class: 'ticket-url-label', text: 'URL ' }),
+      h('span', { class: 'ticket-url-value', text: permalink })) : null,
     h('div', {
       class: 'small muted copy-ticket-help',
-      text: 'Copies the ticket title and details as plain text for a coding agent.',
+      text: 'Copies the ticket labels, title and details as plain text for a coding agent.',
     }));
 
   const save = () => {

@@ -1,16 +1,23 @@
-// Hobbies list: search, type filters, task library and the reorderable list.
+// Hobbies list: search, type filters, task library, v13 targets and the
+// reorderable list.
 
-import { h, requestRender } from '../dom.js';
+import { dialog, h, requestRender, toast } from '../dom.js';
 import { icon } from '../icons.js';
-import { TYPES, TYPE_LABELS, scheduleLine, subtasksOf } from '../logic.js';
+import {
+  TYPES, TYPE_LABELS, scheduleLine, subtasksOf, targetProgress, targetValueText,
+} from '../logic.js';
 import { emojiTile, header, typeBadge } from '../components.js';
-import { reorderHobbies, store } from '../store.js';
+import {
+  createTarget, deleteTarget, reorderHobbies, resetTarget, setTargetValue, store,
+  targetsSorted, TARGET_NAME_MAX, TARGET_UNIT_MAX, updateTarget,
+} from '../store.js';
 import { openLibraryEditor } from '../screens/task-editor.js';
 import { navigate } from '../router.js';
 
 let query = '';
 let filter = 'ALL';
 let libraryOpen = false;
+let targetsOpen = false;
 
 const FILTERS = [
   ['ALL', 'All'],
@@ -109,6 +116,213 @@ function libraryCard(db) {
   );
 }
 
+// --------------------------------------------------------------- v13 targets
+// Numeric goals (weight, savings, gold, charity, expenses) synced through the
+// hobbies domain. Progress maths lives in logic.js `targetProgress`.
+
+function targetIconNode(target) {
+  const el = h('span', {
+    class: 'emoji-tile target-tile',
+    style: { width: '34px', height: '34px', flexBasis: '34px', fontSize: '17px' },
+    text: target.icon || '🎯',
+  });
+  return el;
+}
+
+function targetRow(target) {
+  const progress = targetProgress(target);
+  return h('div', { class: `target-row ${progress.done ? 'done' : ''}`, 'data-target-id': String(target.id) },
+    targetIconNode(target),
+    h('div', { class: 'target-main' },
+      h('div', { class: 'target-title-line' },
+        h('span', { class: 'target-name', text: target.name }),
+        progress.done ? h('span', { class: 'badge badge-primary target-done-badge', text: '✓ done' }) : null,
+        h('span', { class: 'target-direction small muted', text: target.direction === 'DOWN' ? 'lower is better' : 'higher is better' })),
+      h('div', {
+        class: 'target-bar',
+        role: 'progressbar',
+        'aria-label': `${target.name} progress`,
+        'aria-valuemin': '0',
+        'aria-valuemax': '100',
+        'aria-valuenow': String(progress.pct),
+      }, h('div', { class: 'target-fill', style: { width: `${progress.pct}%` } })),
+      h('div', { class: 'row between target-meta' },
+        h('span', { class: 'target-value', text: targetValueText(target) }),
+        h('span', { class: 'target-pct small muted', text: `${progress.pct}%` }))),
+    h('div', { class: 'target-actions' },
+      h('button', {
+        type: 'button',
+        class: 'btn btn-ghost btn-sm target-update-btn',
+        text: 'Update',
+        onclick: () => openTargetValueDialog(target),
+      }),
+      h('button', {
+        type: 'button',
+        class: 'plan-edit target-edit-btn',
+        'aria-label': `Edit target ${target.name}`,
+        title: 'Edit target',
+        onclick: () => openTargetEditor({ target }),
+        html: icon('pencil', 14).outerHTML,
+      }),
+      h('button', {
+        type: 'button',
+        class: 'plan-edit target-reset-btn',
+        'aria-label': `Reset target ${target.name}`,
+        title: 'Reset to the starting value',
+        onclick: () => confirmResetTarget(target),
+        html: icon('refresh', 14).outerHTML,
+      }),
+      h('button', {
+        type: 'button',
+        class: 'plan-edit target-delete-btn',
+        style: { color: 'var(--danger)' },
+        'aria-label': `Delete target ${target.name}`,
+        title: 'Delete target',
+        onclick: () => confirmDeleteTarget(target),
+        html: icon('trash', 14).outerHTML,
+      })));
+}
+
+function openTargetEditor({ target = null } = {}) {
+  const isEdit = Boolean(target);
+  const nameInput = h('input', { type: 'text', class: 'form-input target-name-input', value: target?.name || '', placeholder: 'e.g. Savings', maxlength: String(TARGET_NAME_MAX) });
+  const iconInput = h('input', { type: 'text', class: 'form-input target-icon-input', value: target?.icon || '🎯', placeholder: '🎯', maxlength: '8' });
+  iconInput.style.width = '70px';
+  iconInput.style.textAlign = 'center';
+  const unitInput = h('input', { type: 'text', class: 'form-input target-unit-input', value: target?.unit || '', placeholder: 'MAD, kg, pages…', maxlength: String(TARGET_UNIT_MAX) });
+  const directionSelect = h('select', { class: 'form-input target-direction-select', 'aria-label': 'Direction' },
+    h('option', { value: 'UP', text: 'Higher is better (savings, gold, charity)' }),
+    h('option', { value: 'DOWN', text: 'Lower is better (weight, expenses)' }));
+  if (target?.direction === 'DOWN') directionSelect.value = 'DOWN';
+  const targetInput = h('input', { type: 'number', class: 'form-input target-goal-input', step: 'any', value: target != null ? String(target.target) : '0' });
+  const baselineInput = h('input', { type: 'number', class: 'form-input target-baseline-input', step: 'any', value: target != null ? String(target.baseline) : '0', placeholder: 'Starting value' });
+
+  const save = () => {
+    const payload = {
+      name: nameInput.value,
+      icon: iconInput.value,
+      unit: unitInput.value,
+      direction: directionSelect.value,
+      target: targetInput.value,
+      baseline: baselineInput.value,
+    };
+    const ok = isEdit ? updateTarget(target.id, payload) : createTarget({ ...payload, value: 0 }) > 0;
+    if (!ok) {
+      toast('Check the target: name, direction and numeric values are required', 'error');
+      return false;
+    }
+    toast(isEdit ? 'Target updated' : 'Target added');
+    return true;
+  };
+
+  dialog({
+    title: isEdit ? 'Edit target' : 'Add target',
+    body: h('div', null,
+      h('div', { class: 'field' }, h('label', { text: 'Name' }), nameInput),
+      h('div', { class: 'row', style: { gap: '10px' } },
+        h('div', { class: 'field', style: { flex: '0 0 auto' } }, h('label', { text: 'Icon' }), iconInput),
+        h('div', { class: 'field', style: { flex: '1 1 auto' } }, h('label', { text: 'Unit' }), unitInput)),
+      h('div', { class: 'field' }, h('label', { text: 'Direction' }), directionSelect),
+      h('div', { class: 'row', style: { gap: '10px' } },
+        h('div', { class: 'field', style: { flex: '1 1 0' } }, h('label', { text: 'Goal' }), targetInput),
+        h('div', { class: 'field', style: { flex: '1 1 0' } }, h('label', { text: 'Starting value' }), baselineInput)),
+      h('div', { class: 'small muted', text: 'The starting value is the baseline progress is measured from (and what Reset returns to). Use Update to set the current value.' })),
+    actions: [
+      { label: 'Cancel', kind: 'ghost' },
+      { label: isEdit ? 'Save' : 'Add target', kind: 'primary', onClick: save },
+    ],
+  });
+  setTimeout(() => nameInput.focus(), 40);
+}
+
+function openTargetValueDialog(target) {
+  const valueInput = h('input', {
+    type: 'number',
+    class: 'form-input target-current-input',
+    step: 'any',
+    value: String(target.value),
+    'aria-label': 'Current value',
+  });
+  dialog({
+    title: `Update ${target.name}`,
+    body: h('div', null,
+      h('div', { class: 'small muted', text: targetValueText(target) }),
+      h('div', { class: 'field', style: { marginTop: '10px' } }, h('label', { text: 'Current value' }), valueInput)),
+    actions: [
+      { label: 'Cancel', kind: 'ghost' },
+      {
+        label: 'Save',
+        kind: 'primary',
+        onClick: () => {
+          if (!setTargetValue(target.id, valueInput.value)) {
+            toast('Enter a number', 'error');
+            return false;
+          }
+          toast(`${target.name} updated`);
+          return true;
+        },
+      },
+    ],
+  });
+  setTimeout(() => { valueInput.focus(); valueInput.select?.(); }, 40);
+}
+
+function confirmResetTarget(target) {
+  dialog({
+    title: `Reset ${target.name}?`,
+    body: `The current value goes back to the starting value (${targetValueText({ ...target, value: target.baseline })}).`,
+    actions: [
+      { label: 'Cancel', kind: 'ghost' },
+      {
+        label: 'Reset',
+        kind: 'primary',
+        onClick: () => { resetTarget(target.id); toast(`${target.name} reset`); },
+      },
+    ],
+  });
+}
+
+function confirmDeleteTarget(target) {
+  dialog({
+    title: `Delete ${target.name}?`,
+    body: 'The target and its current progress are removed from every device. This cannot be undone.',
+    actions: [
+      { label: 'Cancel', kind: 'ghost' },
+      {
+        label: 'Delete',
+        kind: 'danger',
+        onClick: () => { deleteTarget(target.id); toast(`${target.name} deleted`); },
+      },
+    ],
+  });
+}
+
+function targetsCard() {
+  const targets = targetsSorted();
+  return h('div', { class: 'card collapsible targets-card' },
+    h('button', {
+      class: 'collapsible-head targets-head',
+      'aria-expanded': targetsOpen ? 'true' : 'false',
+      onclick: () => { targetsOpen = !targetsOpen; requestRender(); },
+    },
+    h('span', { class: 'card-title', text: 'Targets' }),
+    h('span', { class: 'section-caption', text: `${targets.length} tracked · tap to ${targetsOpen ? 'collapse' : 'expand'}` })),
+    targetsOpen
+      ? h('div', { class: 'collapsible-body' },
+        targets.length
+          ? h('div', { class: 'stack', style: { gap: '10px' } }, targets.map((target) => targetRow(target)))
+          : h('div', { class: 'empty target-empty', text: 'No targets yet — add one to track weight, savings, gold, charity, expenses…' }),
+        h('button', {
+          type: 'button',
+          class: 'btn btn-ghost btn-sm add-target-btn',
+          style: { alignSelf: 'center', marginTop: '4px' },
+          text: '+ Add target',
+          onclick: () => openTargetEditor({}),
+        }))
+      : null,
+  );
+}
+
 export function hobbiesScreen() {
   const db = store.db;
   const q = query.trim().toLowerCase();
@@ -147,6 +361,7 @@ export function hobbiesScreen() {
       right: [h('button', { class: 'btn btn-primary btn-sm', text: '+ New hobby', onclick: () => navigate('/new-hobby') })],
     }),
     libraryCard(db),
+    targetsCard(),
     h('div', { style: { height: '14px' } }),
     h('div', { class: 'search-wrap' },
       h('span', { class: 'search-icon', html: icon('search', 17).outerHTML }),

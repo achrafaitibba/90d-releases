@@ -4,15 +4,15 @@ import { h, dialog, requestRender, toast } from '../dom.js';
 import { icon } from '../icons.js';
 import { fullDateLabel, todayKey, addDays, minutesToLabel } from '../dates.js';
 import {
-  TYPES, RATING_LABELS, achievementStats, computeSummary, doneSubtaskIds, effectiveTimes, isDone, reviewFor,
-  scheduledOn, showsOn, subtasksOf, todosFor,
+  TYPES, RATING_LABELS, achievementStats, computeSummary, customTodosFor, doneSubtaskIds, effectiveTimes,
+  isDone, isHobbyCanceled, isTodoCanceled, reviewFor, scheduledOn, showsOn, subtasksOf, todosFor,
 } from '../logic.js';
 import {
-  checkButton, challengeHeading, emptyHint, groupLabel, header, hobbyCard, sectionHead,
-  stars, summaryCard, syncPillSlot,
+  checkButton, challengeHeading, emptyHint, groupLabel, header, hobbyCard, openCancelTodoDialog,
+  sectionHead, stars, summaryCard, syncPillSlot,
 } from '../components.js';
 import {
-  setCompleted, setQuote, setRating, store, toggleCheck, toggleSubtask, toggleTodo,
+  setCompleted, setQuote, setRating, setTodoCanceled, store, toggleCheck, toggleSubtask, toggleTodo,
 } from '../store.js';
 import { openHobbyTimeDialog, openCommonSelectionDialog } from '../day-dialogs.js';
 import { openTaskEditor } from '../screens/task-editor.js';
@@ -138,6 +138,76 @@ function taskPlanRow(db, todo, key) {
       html: icon('pencil', 15).outerHTML,
     }),
   );
+}
+
+/**
+ * v13: a custom (hobby-less) task shown as a card in the Today "Tasks" group —
+ * the visible home-page representation of today's todos, with comment, done,
+ * edit, cancel and Undo (canceled tasks are excluded from all statistics).
+ */
+function taskCard(db, todo, key) {
+  const canceled = isTodoCanceled(todo);
+  const timeLine = todo.timeMinutes != null
+    ? `${minutesToLabel(todo.timeMinutes)}${todo.endTimeMinutes != null ? ` – ${minutesToLabel(todo.endTimeMinutes)}` : ''}`
+    : 'No time set';
+  const preLine = todo.timeMinutes != null ? ` · pre-alert ${todo.preReminderMinutes} min before` : '';
+  const comment = String(todo.comment || '').trim();
+  const cancelComment = String(todo.cancelComment || '').trim();
+  const titleBlock = h('span', { class: 'hobby-main' },
+    h('span', { class: 'hobby-title-line' },
+      h('span', { class: `hobby-name ${todo.done && !canceled ? 'task-done' : ''}`, text: todo.title }),
+      canceled ? h('span', { class: 'badge badge-danger canceled-badge', text: 'Canceled' }) : null,
+      h('span', { class: 'badge badge-neutral', text: 'task' })),
+    h('div', { class: 'hobby-sub', text: `${timeLine}${preLine}` }));
+
+  const body = h('div', { class: 'hobby-body' });
+  if (canceled) {
+    body.appendChild(h('div', { class: 'canceled-info' },
+      cancelComment
+        ? h('div', { class: 'canceled-comment', text: `“${cancelComment}”` })
+        : h('div', { class: 'small muted', text: 'Canceled for today.' }),
+      h('button', {
+        type: 'button',
+        class: 'btn btn-outline btn-sm undo-cancel-btn',
+        text: 'Undo',
+        onclick: () => { setTodoCanceled(todo.id, false); toast('Task restored'); },
+      })));
+  } else {
+    body.appendChild(h('div', { class: 'row', style: { gap: '10px' } },
+      checkButton({ checked: todo.done, onToggle: () => toggleTodo(todo.id, !todo.done) }),
+      h('span', { class: 'small muted', text: todo.done ? 'Done today' : 'Tap to mark done' })));
+    if (comment) {
+      body.appendChild(h('button', {
+        type: 'button',
+        class: 'task-comment-line',
+        title: 'Edit the task comment',
+        onclick: () => openTaskEditor({ date: key, todo }),
+        text: `💬 ${comment}`,
+      }));
+    }
+    body.appendChild(h('div', { class: 'hobby-actions' },
+      h('button', {
+        type: 'button',
+        class: 'btn btn-ghost btn-sm task-edit-btn',
+        text: comment ? 'Edit · comment' : 'Edit · add comment',
+        onclick: () => openTaskEditor({ date: key, todo }),
+      }),
+      h('button', {
+        type: 'button',
+        class: 'btn btn-ghost btn-sm cancel-task-btn',
+        text: 'Cancel',
+        onclick: () => openCancelTodoDialog(todo),
+      })));
+  }
+
+  return h('div', {
+    class: `card hobby-card task-card ${canceled ? 'canceled' : ''}`,
+    'data-todo-id': String(todo.id),
+  },
+  h('div', { class: 'hobby-top' },
+    h('span', { class: 'emoji-tile task-tile', text: '📋' }),
+    titleBlock),
+  body);
 }
 
 function planCard(db, key) {
@@ -330,10 +400,15 @@ export function todayScreen() {
 
   const allScheduled = db.hobbies.filter((hobby) => hobby.type !== TYPES.OCCASIONAL && showsOn(hobby, key));
   const allOccasional = db.hobbies.filter((hobby) => hobby.type === TYPES.OCCASIONAL);
-  const incomplete = (hobby) => !isDone(db, hobby, key);
-  const leftCount = [...allScheduled, ...allOccasional].filter(incomplete).length;
+  const incomplete = (hobby) => !isHobbyCanceled(db, hobby, key) && !isDone(db, hobby, key);
+  // v13: custom tasks are part of the day's "left to do" count, canceled ones not.
+  const allTasks = customTodosFor(db, key);
+  const taskLeft = (todo) => !isTodoCanceled(todo) && !todo.done;
+  const leftCount = [...allScheduled, ...allOccasional].filter(incomplete).length
+    + allTasks.filter(taskLeft).length;
   const scheduled = leftOnly ? allScheduled.filter(incomplete) : allScheduled;
   const occasional = leftOnly ? allOccasional.filter(incomplete) : allOccasional;
+  const tasks = leftOnly ? allTasks.filter(taskLeft) : allTasks;
 
   const hobbiesSection = h('div', null,
     h('div', { class: 'section-head' },
@@ -345,12 +420,25 @@ export function todayScreen() {
           text: '+ New',
           onclick: () => navigate('/new-hobby'),
         }))),
-    db.hobbies.length
-      ? (leftOnly && !scheduled.length && !occasional.length
+    db.hobbies.length || allTasks.length
+      ? (leftOnly && !scheduled.length && !occasional.length && !tasks.length
         ? h('div', { class: 'card' }, h('div', { class: 'empty', text: 'Nothing left for today 🎉' }))
         : h('div', null,
           scheduled.length ? groupLabel('Scheduled') : null,
           ...scheduled.map((hobby) => hobbyCard(db, hobby, key, { onOpen: (hh) => navigate(`/hobby/${hh.id}`) })),
+          // v13: custom tasks live in a Tasks group between Scheduled and Occasional.
+          tasks.length || !leftOnly
+            ? h('div', { class: 'tasks-group' },
+              groupLabel('Tasks'),
+              ...tasks.map((todo) => taskCard(db, todo, key)),
+              h('button', {
+                type: 'button',
+                class: 'btn btn-ghost btn-sm add-task-btn',
+                style: { marginTop: '4px' },
+                text: '+ Add task',
+                onclick: () => openTaskEditor({ date: key }),
+              }))
+            : null,
           occasional.length ? occasionalCard(db, key, occasional) : null))
       : emptyHint('No hobbies yet — tap “New” to create one.'),
   );

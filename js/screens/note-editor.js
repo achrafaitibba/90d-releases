@@ -1,11 +1,11 @@
 // Note editor — checklist rows, move-to-project, project link.
 
-import { h, dialog } from '../dom.js';
+import { h, dialog, toast } from '../dom.js';
 import { icon } from '../icons.js';
 import { header, labelChips, priorityBadge } from '../components.js';
 import {
-  addNoteRow, deleteNote, deleteNoteRow, noteProgress, store, toggleNoteRow,
-  updateNote, updateNoteRow,
+  addNoteRow, deleteNote, deleteNoteRow, noteProgress, promoteNoteToProject,
+  setNotePinned, store, toggleNoteRow, updateNote, updateNoteRow,
 } from '../store.js';
 import { openMoveNoteDialog, openNoteRowEditor } from '../project-dialogs.js';
 import { goBack, navigate } from '../router.js';
@@ -179,14 +179,55 @@ export function noteEditorScreen(rawId) {
   titleInput.addEventListener('blur', commitTitle);
   titleInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); titleInput.blur(); } });
 
+  // v13: turn a standalone note into a project (the note keeps its identity and
+  // becomes the project note; its rows become tickets).
+  const confirmPromote = () => {
+    if (project) return;
+    dialog({
+      title: 'Turn this note into a project?',
+      body: 'The note becomes a project with the same name; its rows become tickets.',
+      actions: [
+        { label: 'Cancel', kind: 'ghost' },
+        {
+          label: 'Turn into project',
+          kind: 'primary',
+          onClick: () => {
+            const projectId = promoteNoteToProject(note.id);
+            if (!(projectId > 0)) {
+              toast('Could not turn this note into a project', 'error');
+              return;
+            }
+            toast('Note turned into a project');
+            navigate(`/projects/${projectId}`);
+          },
+        },
+      ],
+    });
+  };
+
   const node = h('div', null,
     header({
       eyebrow: project ? `Project note · ${project.name}` : 'Standalone note',
       title: 'Note',
       back: () => goBack('/notes'),
       right: [
+        h('button', {
+          class: `icon-btn note-pin-btn ${note.pinned ? 'pinned' : ''}`,
+          'aria-label': note.pinned ? `Unpin ${note.title}` : `Pin ${note.title}`,
+          'aria-pressed': note.pinned ? 'true' : 'false',
+          title: note.pinned ? 'Unpin note' : 'Pin note',
+          text: '📌',
+          onclick: () => setNotePinned(note.id, !note.pinned),
+        }),
         project
           ? h('button', { class: 'btn btn-outline btn-sm', text: 'Open project', onclick: () => navigate(`/projects/${project.id}`) })
+          : h('button', {
+            class: 'btn btn-outline btn-sm turn-into-project-btn',
+            text: 'Turn into project',
+            onclick: () => confirmPromote(),
+          }),
+        project
+          ? null
           : h('button', { class: 'btn btn-ghost btn-sm', text: 'Move to project', onclick: () => openMoveNoteDialog(note, (projectId) => navigate(`/projects/${projectId}`)) }),
         h('button', {
           class: 'btn btn-danger btn-sm',
@@ -214,6 +255,7 @@ export function noteEditorScreen(rawId) {
     h('div', { class: 'card note-editor-card' },
       h('div', { class: 'row between' },
         titleInput,
+        note.pinned ? h('span', { class: 'pin-marker', title: 'Pinned', text: '📌' }) : null,
         h('span', { class: 'badge badge-neutral', text: `${progress.done}/${progress.total} done` })),
       h('div', { class: 'checklist' },
         rows.length

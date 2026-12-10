@@ -1,18 +1,19 @@
 // Shared UI building blocks used by every screen.
 
-import { h } from './dom.js';
+import { dialog, h, toast } from './dom.js';
 import { icon } from './icons.js';
 import {
   todayKey, minutesToLabel, greeting, challengeDayNumber, DAY_NAMES_SHORT,
 } from './dates.js';
 import {
-  TYPES, TYPE_LABELS, RATING_LABELS, amountText, targetStatus, unitStep, commentFor,
-  computeSummary, doneSubtaskIds, globalDayStreak, hobbyStreaks, isDone,
+  TYPES, TYPE_LABELS, RATING_LABELS, amountText, cancellationFor, targetStatus, unitStep, commentFor,
+  computeSummary, doneSubtaskIds, globalDayStreak, hobbyStreaks, isDone, isHobbyCanceled,
   primaryLog, scheduleLine, scheduledOn, sessionLogs, subtasksOf, unitLabel,
 } from './logic.js';
 import {
-  addSession, adjustAmount, removeSession, setCheckIn, setHobbyComment,
-  store, toggleCheck, toggleSubtask, unlogSession,
+  addSession, adjustAmount, cancelHobbyOccurrence, cancelTodoToLibrary, removeSession, setCheckIn,
+  setHobbyComment, setTodoCanceled, store, toggleCheck, toggleSubtask, unlogSession,
+  uncancelHobbyOccurrence,
 } from './store.js';
 import { openCommonSelectionDialog } from './day-dialogs.js';
 import { navigate } from './router.js';
@@ -133,6 +134,80 @@ export function summaryCard(db) {
     h('div', { class: 'summary-progress' },
       h('div', { class: 'summary-progress-fill', style: { width: `${pct}%` } })),
   );
+}
+
+// ------------------------------------------------------- v13 cancel dialogs
+// Canceling always opens a dialog with a visible comment textarea. Hobby
+// occurrences have Cancel/Save; custom tasks additionally offer
+// "Cancel and move to Library" so the task can be reused later.
+
+export function openCancelHobbyDialog(hobby, key) {
+  const comment = h('textarea', {
+    class: 'note-details-input cancel-comment-input',
+    rows: '3',
+    placeholder: 'Why are you canceling? (optional)',
+    maxlength: '500',
+    'aria-label': 'Cancellation comment',
+  });
+  dialog({
+    title: `Cancel ${hobby.name}?`,
+    body: h('div', null,
+      h('div', { class: 'small muted', text: 'This occurrence is skipped: it stays out of Today’s summary, achievements, streaks and hobby statistics. You can undo it from the card.' }),
+      h('div', { class: 'field', style: { marginTop: '10px' } },
+        h('label', { text: 'Comment (optional)' }),
+        comment)),
+    actions: [
+      { label: 'Keep it', kind: 'ghost' },
+      {
+        label: 'Cancel occurrence',
+        kind: 'danger',
+        onClick: () => {
+          cancelHobbyOccurrence(hobby.id, key, comment.value.trim());
+          toast('Occurrence canceled');
+        },
+      },
+    ],
+  });
+  setTimeout(() => comment.focus(), 40);
+}
+
+export function openCancelTodoDialog(todo) {
+  const comment = h('textarea', {
+    class: 'note-details-input cancel-comment-input',
+    rows: '3',
+    placeholder: 'Why are you canceling? (optional)',
+    maxlength: '500',
+    'aria-label': 'Cancellation comment',
+  });
+  dialog({
+    title: `Cancel “${todo.title}”?`,
+    body: h('div', null,
+      h('div', { class: 'small muted', text: 'Canceled tasks stay visible with an Undo action but are excluded from the summary, achievements and streaks.' }),
+      h('div', { class: 'field', style: { marginTop: '10px' } },
+        h('label', { text: 'Comment (optional)' }),
+        comment)),
+    actions: [
+      { label: 'Keep task', kind: 'ghost' },
+      {
+        label: 'Cancel task',
+        kind: 'danger',
+        onClick: () => {
+          setTodoCanceled(todo.id, true, comment.value.trim());
+          toast('Task canceled');
+        },
+      },
+      {
+        label: 'Cancel and move to Library',
+        kind: 'primary',
+        onClick: () => {
+          const moved = cancelTodoToLibrary(todo.id, comment.value.trim());
+          if (moved) toast('Task canceled and saved to the library');
+          else toast('This task is already canceled', 'error');
+        },
+      },
+    ],
+  });
+  setTimeout(() => comment.focus(), 40);
 }
 
 // --------------------------------------------------------------- hobby cards
@@ -262,13 +337,16 @@ function subtitle(db, hobby, key) {
 }
 
 export function hobbyCard(db, hobby, key, { context = 'today', onOpen = null } = {}) {
-  const done = isDone(db, hobby, key);
+  const canceled = isHobbyCanceled(db, hobby, key);
+  const cancellation = canceled ? cancellationFor(db, hobby.id, key) : null;
+  const done = !canceled && isDone(db, hobby, key);
   const scheduled = hobby.type !== TYPES.OCCASIONAL && scheduledOn(hobby, key);
 
   const titleBlock = h('span', { class: 'hobby-main' },
     h('span', { class: 'hobby-title-line' },
       h('span', { class: 'hobby-name', text: hobby.name }),
-      ...(context === 'today' ? streakBadges(db, hobby) : []),
+      ...(context === 'today' && !canceled ? streakBadges(db, hobby) : []),
+      canceled ? h('span', { class: 'badge badge-danger canceled-badge', text: 'Canceled' }) : null,
       typeBadge(hobby.type),
       hobby.type === TYPES.SUBTASKS ? countBadge(subtasksOf(db, hobby.id), doneSubtaskIds(db, hobby.id, key), 'badge-blue') : null,
       hobby.type === TYPES.COMMON_TASKS ? commonBadge(db, hobby, key) : null,
@@ -283,6 +361,24 @@ export function hobbyCard(db, hobby, key, { context = 'today', onOpen = null } =
       : titleBlock);
 
   const body = h('div', { class: 'hobby-body' });
+
+  if (canceled) {
+    // Canceled occurrence: badge, comment and Undo only (no check/edit actions).
+    body.appendChild(h('div', { class: 'canceled-info' },
+      cancellation?.comment
+        ? h('div', { class: 'canceled-comment', text: `“${cancellation.comment}”` })
+        : h('div', { class: 'small muted', text: 'Canceled for this day.' }),
+      h('button', {
+        type: 'button',
+        class: 'btn btn-outline btn-sm undo-cancel-btn',
+        text: 'Undo',
+        onclick: () => {
+          uncancelHobbyOccurrence(hobby.id, key);
+          toast('Occurrence restored');
+        },
+      })));
+    return h('div', { class: `card hobby-card canceled ${scheduled ? 'scheduled' : ''}` }, top, body);
+  }
 
   if (hobby.type === TYPES.SUBTASKS) {
     body.appendChild(subtaskRows(db, hobby, key));
@@ -316,6 +412,17 @@ export function hobbyCard(db, hobby, key, { context = 'today', onOpen = null } =
   }
 
   body.appendChild(commentField(db, hobby, key));
+
+  // v13: cancellable hobbies expose a Cancel action on Today only.
+  if (hobby.cancellable && context === 'today') {
+    body.appendChild(h('div', { class: 'hobby-actions' },
+      h('button', {
+        type: 'button',
+        class: 'btn btn-ghost btn-sm cancel-hobby-btn',
+        text: 'Cancel',
+        onclick: () => openCancelHobbyDialog(hobby, key),
+      })));
+  }
 
   return h('div', { class: `card hobby-card ${scheduled ? 'scheduled' : ''}` }, top, body);
 }

@@ -33,7 +33,8 @@ let authError = null;
 function screenFor() {
   const current = currentRoute();
   if (!current?.handler) return { node: h('div', { class: 'card' }, 'Page not found'), wide: false };
-  return current.handler(current.params);
+  // Handlers receive the query string too (the ticket permalink uses ?ticket=).
+  return current.handler(current.params, current.query || {});
 }
 
 function registerRoutes() {
@@ -46,7 +47,7 @@ function registerRoutes() {
   route('/new-hobby', () => hobbyFormScreen(null));
   route('/hobby/:id/edit', (params) => hobbyFormScreen(params.id));
   route('/projects', () => projectsScreen());
-  route('/projects/:id', (params) => projectBoardScreen(params.id));
+  route('/projects/:id', (params, query) => projectBoardScreen(params.id, query));
   route('/notes', () => notesScreen());
   route('/notes/:id', (params) => noteEditorScreen(params.id));
   route('/settings', () => settingsScreen());

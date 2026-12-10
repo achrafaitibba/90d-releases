@@ -25,5 +25,7 @@ export const isFirebaseConfigured = Boolean(
 
 // Snapshot schema version understood by this client (Android: SCHEMA_VERSION).
 // v12 adds label registry, status templates, ticket priority/labels/dates and
-// note manual ordering (see docs/PROJECTS_V2.md).
-export const SNAPSHOT_SCHEMA = 12;
+// note manual ordering (see docs/PROJECTS_V2.md); v13 adds cancellable hobby
+// occurrences, custom-task comments/cancel state, numeric targets, project done
+// status and project/note pins (see docs/FEATURES_V13.md).
+export const SNAPSHOT_SCHEMA = 13;

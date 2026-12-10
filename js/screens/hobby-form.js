@@ -43,6 +43,7 @@ function hobbyToDraft(hobby) {
     showCalendarStreak: hobby.showCalendarStreak,
     showChallengeStreak: hobby.showChallengeStreak,
     showCounter: hobby.showCounter,
+    cancellable: Boolean(hobby.cancellable),
     subtaskNames: (store.db.subtasksByHobby.get(hobby.id) || []).map((s) => s.name),
   };
 }
@@ -199,6 +200,14 @@ export function hobbyFormScreen(rawId) {
         onChange: (value) => { state.allowMultipleSessions = value; rerender(); },
       }));
     }
+    // v13: only cancellable hobbies show a cancel action on Today. Off by
+    // default so prayer-like hobbies stay non-cancelable unless enabled here.
+    out.push(switchRow({
+      title: 'Can be canceled',
+      sub: 'Shows a cancel action on Today; a canceled occurrence is skipped by all stats and streaks.',
+      checked: state.cancellable,
+      onChange: (value) => { state.cancellable = value; rerender(); },
+    }));
     out.push(switchRow({
       title: 'Show calendar streak',
       sub: state.type === TYPES.OCCASIONAL

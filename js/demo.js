@@ -33,6 +33,7 @@ function buildDemoSnapshot() {
       sortOrder: 1, createdAt: dt(80).valueOf(),
       allowMultipleSessions: false, alsoOccasional: false,
       showCalendarStreak: false, showChallengeStreak: true, showCounter: true,
+      cancellable: true,
     },
     {
       id: 3, name: 'Prayer', icon: '🕌', color: '#0D9488', type: 'SUBTASKS', weight: 5,
@@ -61,6 +62,19 @@ function buildDemoSnapshot() {
       sortOrder: 4, createdAt: dt(60).valueOf(),
       allowMultipleSessions: false, alsoOccasional: true,
       showCalendarStreak: false, showChallengeStreak: true, showCounter: true,
+    },
+    // v13: an always-scheduled cancellable hobby so Today always demos the
+    // canceled-card state (with a comment) and the undo action.
+    {
+      id: 6, name: 'Evening walk', icon: '🚶', color: '#0D9488', type: 'CHECK_IN', weight: 2,
+      measurements: [{ unit: 'MINUTES', customUnit: '', target: -1 }],
+      days: 'MONDAY,TUESDAY,WEDNESDAY,THURSDAY,FRIDAY,SATURDAY,SUNDAY',
+      specificDates: '', specificDatesRepeat: 'OFF',
+      reminderMinutes: 1170, endTimeMinutes: -1, preReminderMinutes: 10,
+      sortOrder: 5, createdAt: dt(30).valueOf(),
+      allowMultipleSessions: false, alsoOccasional: false,
+      showCalendarStreak: true, showChallengeStreak: true, showCounter: true,
+      cancellable: true,
     },
   ];
 
@@ -138,9 +152,32 @@ function buildDemoSnapshot() {
   }
 
   const todos = [
-    { id: 300, date: today, title: 'Call the bank', hobbyId: -1, timeMinutes: 600, endTimeMinutes: -1, preReminderMinutes: 10, done: false },
-    { id: 301, date: today, title: 'Pick up groceries', hobbyId: -1, timeMinutes: 1080, endTimeMinutes: -1, preReminderMinutes: 10, done: true },
-    { id: 302, date: addDays(today, 1), title: 'Dentist', hobbyId: -1, timeMinutes: 540, endTimeMinutes: 600, preReminderMinutes: 30, done: false },
+    { id: 300, date: today, title: 'Call the bank', hobbyId: -1, timeMinutes: 600, endTimeMinutes: -1, preReminderMinutes: 10, done: false, comment: 'Ask about the new card and the transfer fee.', canceled: false, cancelComment: '' },
+    { id: 301, date: today, title: 'Pick up groceries', hobbyId: -1, timeMinutes: 1080, endTimeMinutes: -1, preReminderMinutes: 10, done: true, comment: '', canceled: false, cancelComment: '' },
+    { id: 302, date: addDays(today, 1), title: 'Dentist', hobbyId: -1, timeMinutes: 540, endTimeMinutes: 600, preReminderMinutes: 30, done: false, comment: '', canceled: false, cancelComment: '' },
+    // v13: a canceled custom task (with comment) demos the Canceled badge + Undo.
+    { id: 303, date: today, title: 'Renew gym membership', hobbyId: -1, timeMinutes: 1020, endTimeMinutes: -1, preReminderMinutes: 10, done: false, comment: 'Need the new bank card first.', canceled: true, cancelComment: 'Canceled — the card arrives next week.' },
+  ];
+
+  // v13: per-day cancellations (keyed hobbyId|date). Walking is canceled today
+  // with a comment and yesterday without one.
+  const cancellations = [
+    { hobbyId: 6, date: today, comment: 'Rained all evening — skipped it.', createdAt: dt(0, 18, 30), updatedAt: dt(0, 18, 30) },
+    { hobbyId: 6, date: addDays(today, -1), comment: '', createdAt: dt(1, 19, 0), updatedAt: dt(1, 19, 0) },
+  ];
+
+  // v13: numeric targets (hobbies domain) — savings going up, weight going down.
+  const targets = [
+    {
+      id: 9600, name: 'Savings', icon: '💰', unit: 'MAD',
+      target: 5000, value: 1250, baseline: 0, direction: 'UP', sortOrder: 0,
+      createdAt: dt(25).valueOf(), updatedAt: dt(1).valueOf(),
+    },
+    {
+      id: 9601, name: 'Weight', icon: '⚖️', unit: 'kg',
+      target: 78, value: 82.4, baseline: 86, direction: 'DOWN', sortOrder: 1,
+      createdAt: dt(20).valueOf(), updatedAt: dt(2).valueOf(),
+    },
   ];
 
 
@@ -168,14 +205,14 @@ function buildDemoSnapshot() {
       id: 9000, name: '90d app', description: 'Personal hobby tracker — mobile + web',
       color: '#2563EB',
       statuses: [{ id: 9001, name: 'Todo' }, { id: 9002, name: 'In progress' }, { id: 9003, name: 'Dev' }, { id: 9004, name: 'Prod' }],
-      defaultStatusId: 9001, noteId: 9100, archived: false,
-      createdAt: dt(40).valueOf(), updatedAt: dt(1).valueOf(),
+      defaultStatusId: 9001, doneStatusId: 9004, noteId: 9100, archived: false, pinned: false,
+      createdAt: dt(40).valueOf(), updatedAt: dt(0, 9).valueOf(),
     },
     {
       id: 9010, name: 'Garden tracker', description: 'Weekend project: sensors + watering',
       color: '#16A34A',
       statuses: [{ id: 9011, name: 'Todo' }, { id: 9012, name: 'Doing' }, { id: 9013, name: 'Shipped' }],
-      defaultStatusId: 9011, noteId: 9110, archived: false,
+      defaultStatusId: 9011, doneStatusId: 9013, noteId: 9110, archived: false, pinned: true,
       createdAt: dt(20).valueOf(), updatedAt: dt(2).valueOf(),
     },
   ];
@@ -192,9 +229,9 @@ function buildDemoSnapshot() {
   ];
 
   const notes = [
-    { id: 9100, title: '90d app', projectId: 9000, sortOrder: 0, createdAt: dt(40).valueOf(), updatedAt: dt(1).valueOf() },
-    { id: 9110, title: 'Garden tracker', projectId: 9010, sortOrder: 1, createdAt: dt(20).valueOf(), updatedAt: dt(2).valueOf() },
-    { id: 9120, title: 'Ideas', projectId: -1, sortOrder: 2, createdAt: dt(9).valueOf(), updatedAt: dt(3).valueOf() },
+    { id: 9100, title: '90d app', projectId: 9000, sortOrder: 0, pinned: false, createdAt: dt(40).valueOf(), updatedAt: dt(1).valueOf() },
+    { id: 9110, title: 'Garden tracker', projectId: 9010, sortOrder: 1, pinned: false, createdAt: dt(20).valueOf(), updatedAt: dt(2).valueOf() },
+    { id: 9120, title: 'Ideas', projectId: -1, sortOrder: 2, pinned: true, createdAt: dt(9).valueOf(), updatedAt: dt(3).valueOf() },
   ];
 
   const makeRow = (id, noteId, text, done, order, ticketId, details = '', priority = 0, labelIds = []) => ({
@@ -220,7 +257,7 @@ function buildDemoSnapshot() {
   ];
 
   return {
-    schemaVersion: 12,
+    schemaVersion: 13,
     updatedAt: Date.now() - 1000 * 60 * 7,
     isMain: true,
     challengeStart: start,
@@ -239,6 +276,8 @@ function buildDemoSnapshot() {
     ],
     commonTaskSelections: [{ hobbyId: 5, date: today, subtaskId: 201 }],
     dayOverrides: [],
+    cancellations,
+    targets,
     projects,
     tickets,
     notes,

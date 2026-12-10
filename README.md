@@ -15,14 +15,23 @@ Everything the phone does except device-only features:
   between devices), summary, collapsible plan, tomorrow teaser, rating,
   day-complete flag, all five hobby types with comments and per-day time edits,
   plus an **All / Left to do (n)** filter that shows only incomplete hobbies
-  (partial subtask cards stay visible). An **Achievements** card under the
+  (partial subtask cards stay visible). Today's **custom tasks** are shown as
+  cards in a **Tasks** group between the scheduled hobbies and the Occasional
+  card, each with a done checkbox, its own editable comment, edit and cancel
+  actions. Cancellable hobbies (a per-hobby switch, off by default) and custom
+  tasks can be **canceled for the day with a comment**: the occurrence is
+  skipped by the summary, achievements, streaks, challenge counter and hobby
+  statistics until undone; canceling a custom task can also move a copy into the
+  task library. An **Achievements** card under the
   summary shows one importance-weighted percentage for the day: each hobby's
   decimal weight is spread over its subtasks (or earned whole for one-tap
   hobbies), and custom tasks count as 1.
-- **Hobbies** — search, type filters, reorder, task library (add/edit/delete),
-  create/edit/delete hobbies (all five types, measurements, schedules, specific
+- **Hobbies** — search, type filters, reorder, task library (add/edit/delete), a
+  **Targets** tracker (weight, savings, gold, charity, expenses…: name, icon,
+  unit, direction, goal, current/starting value, progress bar, add/update/
+  reset/edit/delete, synced), create/edit/delete hobbies (all five types, measurements, schedules, specific
   dates + repeat, reminders/end time, importance (any positive decimal), streak/counter toggles,
-  subtasks).
+  subtasks, "can be canceled").
 - **Hobby detail** — stats, last-7-days bars, logging, history, edit, delete.
 - **Calendar / day editor** — month grid with ratings, day detail (with the same
   importance-weighted achievement percentage for the selected day), rating +
@@ -42,17 +51,22 @@ Settings; mobile web: a fifth **Projects** bottom-nav item):
 
 - **Projects** — a kanban board with an ordered, **editable status list** per
   project (defaults `Todo`, `In progress`, `Dev`, `Prod`), a default status used
-  for new tickets, ticket add/edit/move/delete and a project colour.
+  for new tickets, an optional **done status** (moving/creating a ticket in it
+  marks the ticket done while the Done checkbox stays independently editable),
+  ticket add/edit/move/delete and a project colour. Projects and notes can be
+  **pinned** independently (pinned first in each list; pinning a project never
+  pins its note).
 - **Notes** — checklist notes (title + rows with a checkbox and an optional
   hidden long-text *Details* section per row; tickets have the same details
   field, mirrored with the linked row). A project's note
   is created automatically; rows ↔ tickets are mirrored both ways (checking a
   row marks the ticket done, adding a row creates a ticket in the default
   status, editing either updates the other). A standalone note can be **moved
-  into a project**, turning its rows into tickets.
-- Moving a note into a project is **selective**: pick which rows become tickets;
-  the rest stay in the note. Empty rows are editor drafts only and never create
-  tickets.
+  into a project** (selectively — pick which rows become tickets) or turned into
+  a brand-new project with the same name via **Turn into project** (the note
+  keeps its identity and becomes that project's note; all its rows become
+  tickets).
+- Empty rows are editor drafts only and never create tickets.
 - **Browsing notes** — case-insensitive search (title, row text and project
   name), an All / Independents / Project-notes filter, label filters, a
   Last edited / Manual sort switch with reorder arrows, and a **Notes /
@@ -62,16 +76,20 @@ Settings; mobile web: a fifth **Projects** bottom-nav item):
 - **Ticket priorities** — `P1`/`P2`/`P3` (3 = highest) shown next to ticket and
   note-row names. **Labels** — account-wide, case-sensitive, no-space names with
   a colour; select existing labels or create a new one while editing a ticket or
-  note row, filter the board and the notes list by label. The **Labels** button
+  note row, filter the board and the notes list by label or by priority
+  (`P1`/`P2`/`P3`, combined with labels). The **Labels** button
   next to “+ New note” (and “Edit labels” on the board filter) opens a manager
   that renames, recolours and deletes labels (deleting strips them everywhere). **Ticket dates** —
   creation date/time is editable, last-edited date/time is automatic and shown
   in the editor and on cards.
 - **Copy a ticket as text** — the ticket editor's **Copy as text** button copies
-  just the ticket title and its long-text details as plain text for a coding
-  agent: `title`, a blank line, then the details (only the title line when there
-  are no details). Unsaved edits are included. The phone produces the identical
-  block (see [`../docs/PROJECTS_V2.md`](../docs/PROJECTS_V2.md)).
+  the ticket for a coding agent: an optional `[LabelA, LabelB]` first line
+  (omitted when the ticket has no labels), the title, a blank line, then the
+  details (only the labels/title lines when there are no details). Unsaved edits
+  are included. A **Copy URL** button next to it copies the ticket's derived
+  permalink `https://90d.achrafaitibba.com/#/projects/<projectId>?ticket=<ticketId>`;
+  opening that link opens the board and the ticket editor. The phone produces
+  the identical text/URL (see [`../docs/PROJECTS_V2.md`](../docs/PROJECTS_V2.md)).
 - **Drag & drop on the board** — drag a ticket card (mouse, touch or pen) to
   reorder it inside its column or drop it into another status column at the
   exact position shown by the insertion line. The change goes through the
@@ -86,7 +104,8 @@ Settings; mobile web: a fifth **Projects** bottom-nav item):
   apply it from the create/edit project dialog.
 - **Ordering** — projects are listed by last activity (newest first); notes by
   last edited or by manual order.
-- Data lives in four collections (`projects`, `tickets`, `notes`, `noteRows`)
+- Data lives in six collections (`projects`, `tickets`, `notes`, `noteRows`,
+  `labels`, `statusTemplates`; schema v13 adds the done status and pins)
   that sync through their **own** Firestore document and their own sync channel
   (`sync/management`), separate from hobbies (`sync/main`). Settings therefore
   has separate Sync/Restore buttons, separate export/import and separate clear

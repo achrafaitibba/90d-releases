@@ -11,7 +11,8 @@ import { icon } from '../icons.js';
 import { relativeTime } from '../dates.js';
 import { header, labelChip, labelChips, priorityBadge } from '../components.js';
 import {
-  createNote, noteMatchesQuery, noteProgress, reorderNotes, store, toggleNoteRow,
+  createNote, noteMatchesQuery, noteProgress, notesManualOrderIds, notesSorted, reorderNotes,
+  setNotePinned, store, toggleNoteRow,
 } from '../store.js';
 import { openLabelsManager, openNoteRowEditor } from '../project-dialogs.js';
 import { navigate } from '../router.js';
@@ -21,6 +22,8 @@ let filter = 'ALL';        // ALL | STANDALONE | PROJECT
 let sortMode = 'EDITED';   // EDITED | MANUAL
 let view = 'CARDS';        // CARDS | COMPACT
 const labelFilters = new Set();
+// v13 priority filter over the notes' rows (multi-select OR: 1/2/3).
+const priorityFilters = new Set();
 
 const FILTERS = [
   ['ALL', 'All'],
@@ -37,17 +40,20 @@ const VIEWS = [
 ];
 
 const editedAt = (note) => note.updatedAt || note.createdAt || 0;
-const manualCompare = (a, b) => ((a.sortOrder ?? 0) - (b.sortOrder ?? 0))
-  || (editedAt(b) - editedAt(a))
-  || (b.id - a.id);
-const editedCompare = (a, b) => (editedAt(b) - editedAt(a)) || (b.id - a.id);
 
-/** Notes matching the current search / type / label filters, in the chosen order. */
+/**
+ * Notes matching the current search / type / label / priority filters, in the
+ * chosen order (v13: pinned first inside the active sort mode).
+ */
 function visibleNotes() {
   const labelIds = [...labelFilters];
+  const priorities = [...priorityFilters];
+  const order = new Map(notesSorted(sortMode).map((note, index) => [note.id, index]));
   return store.db.notes
-    .filter((note) => noteMatchesQuery(note, { query, filter, labelIds }))
-    .sort(sortMode === 'MANUAL' ? manualCompare : editedCompare);
+    .filter((note) => noteMatchesQuery(note, {
+      query, filter, labelIds, priorities,
+    }))
+    .sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));
 }
 
 /**
@@ -60,7 +66,11 @@ function moveNote(noteId, delta, visible) {
   const index = visibleIds.indexOf(noteId);
   const neighbourId = visibleIds[index + delta];
   if (neighbourId == null) return;
-  const fullOrder = [...store.db.notes].sort(manualCompare).map((note) => note.id);
+  // Pins always sort first, so reordering only makes sense inside one group.
+  const own = store.db.notesById.get(noteId);
+  const neighbour = store.db.notesById.get(neighbourId);
+  if (!own || !neighbour || Boolean(own.pinned) !== Boolean(neighbour.pinned)) return;
+  const fullOrder = notesManualOrderIds();
   const from = fullOrder.indexOf(noteId);
   const to = fullOrder.indexOf(neighbourId);
   if (from < 0 || to < 0) return;
@@ -108,6 +118,7 @@ function noteCard(note, visible, index) {
   },
   h('span', { class: 'note-main' },
     h('span', { class: 'note-title-row' },
+      note.pinned ? h('span', { class: 'pin-marker', title: 'Pinned', text: '📌' }) : null,
       h('span', { class: 'note-title', text: note.title }),
       h('span', { class: `badge ${project ? 'badge-primary' : 'badge-neutral'}`, text: project ? 'project' : 'standalone' })),
     preview.length
@@ -115,6 +126,18 @@ function noteCard(note, visible, index) {
       : h('span', { class: 'note-preview', text: progress.total ? 'All items done 🎉' : 'Empty note' }),
     h('span', { class: 'note-meta', text: `${progress.done}/${progress.total} done · ${relativeTime(editedAt(note))}` })),
   h('span', { class: 'note-progress-ring', text: `${progress.done}/${progress.total}` }),
+  h('button', {
+    type: 'button',
+    class: `icon-btn note-pin-btn ${note.pinned ? 'pinned' : ''}`,
+    'aria-label': note.pinned ? `Unpin ${note.title}` : `Pin ${note.title}`,
+    'aria-pressed': note.pinned ? 'true' : 'false',
+    title: note.pinned ? 'Unpin note' : 'Pin note',
+    text: '📌',
+    onclick: (event) => {
+      event.stopPropagation();
+      setNotePinned(note.id, !note.pinned);
+    },
+  }),
   sortMode === 'MANUAL' ? reorderControl(note, visible, index) : chevron(),
   );
 }
@@ -187,35 +210,65 @@ function segmented({ label, className, options, value, attr, onPick }) {
     })));
 }
 
-/** Multi-select OR label filter chips; hidden entirely when the registry is empty. */
-function labelFilterBar() {
-  const labels = [...store.db.labels].sort((a, b) => a.name.localeCompare(b.name));
-  if (!labels.length) return null;
-  const clear = labelFilters.size
+/** v13 priority chips (P1/P2/P3) over the notes' rows; multi-select OR. */
+function priorityFilterBar() {
+  const clear = priorityFilters.size
     ? h('button', {
       type: 'button',
       class: 'chip-toggle filter-clear',
       text: 'Clear',
-      onclick: () => { labelFilters.clear(); requestRender(); },
+      onclick: () => { priorityFilters.clear(); requestRender(); },
     })
     : null;
-  return h('div', { class: 'label-row filter-bar notes-label-filter' },
-    h('span', { class: 'filter-bar-label', text: 'Labels' }),
-    labels.map((label) => {
-      const active = labelFilters.has(label.id);
+  return h('div', { class: 'label-row filter-bar notes-priority-filter' },
+    h('span', { class: 'filter-bar-label', text: 'Priority' }),
+    [1, 2, 3].map((value) => {
+      const active = priorityFilters.has(value);
       return h('button', {
         type: 'button',
-        class: `chip-toggle label-toggle ${active ? 'active' : ''}`,
-        'data-label-id': String(label.id),
+        class: `chip-toggle priority-toggle p${value} ${active ? 'active' : ''}`,
+        'data-priority': String(value),
         'aria-pressed': active ? 'true' : 'false',
+        text: `P${value}`,
         onclick: () => {
-          if (active) labelFilters.delete(label.id);
-          else labelFilters.add(label.id);
+          if (active) priorityFilters.delete(value);
+          else priorityFilters.add(value);
           requestRender();
         },
-      }, labelChip(label));
+      });
     }),
     clear);
+}
+
+/** Multi-select OR label filter chips; hidden entirely when the registry is empty. */
+function labelFilterBar() {
+  const labels = [...store.db.labels].sort((a, b) => a.name.localeCompare(b.name));
+  return h('div', null,
+    priorityFilterBar(),
+    labels.length
+      ? h('div', { class: 'label-row filter-bar notes-label-filter' },
+        h('span', { class: 'filter-bar-label', text: 'Labels' }),
+        labels.map((label) => {
+          const active = labelFilters.has(label.id);
+          return h('button', {
+            type: 'button',
+            class: `chip-toggle label-toggle ${active ? 'active' : ''}`,
+            'data-label-id': String(label.id),
+            'aria-pressed': active ? 'true' : 'false',
+            onclick: () => {
+              if (active) labelFilters.delete(label.id);
+              else labelFilters.add(label.id);
+              requestRender();
+            },
+          }, labelChip(label));
+        }),
+        (labelFilters.size || priorityFilters.size) ? h('button', {
+          type: 'button',
+          class: 'chip-toggle filter-clear',
+          text: 'Clear filters',
+          onclick: () => { labelFilters.clear(); priorityFilters.clear(); requestRender(); },
+        }) : null)
+      : null);
 }
 
 export function notesScreen() {
@@ -284,6 +337,7 @@ export function notesScreen() {
           query = '';
           filter = 'ALL';
           labelFilters.clear();
+          priorityFilters.clear();
           requestRender();
         },
       })));

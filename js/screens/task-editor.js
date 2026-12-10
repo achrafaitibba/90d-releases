@@ -26,6 +26,16 @@ export function openTaskEditor({ date, todo = null, onSaved } = {}) {
     disabled: todo?.timeMinutes == null,
   });
   const preInput = h('input', { type: 'number', min: '0', max: '1440', value: String(todo?.preReminderMinutes ?? 10) });
+  // v13: custom-task comment (shown on the Today card and copied to the library
+  // when the task is canceled and moved there).
+  const commentInput = h('textarea', {
+    class: 'note-details-input task-comment-input',
+    rows: '2',
+    placeholder: 'Add a comment for this task (optional)…',
+    maxlength: '500',
+    'aria-label': 'Task comment',
+  });
+  commentInput.value = todo?.comment || '';
   startInput.addEventListener('input', () => {
     endInput.disabled = !startInput.value;
     if (!startInput.value) endInput.value = '';
@@ -44,6 +54,7 @@ export function openTaskEditor({ date, todo = null, onSaved } = {}) {
       startInput.value = minutesToLabel(task.timeMinutes);
       endInput.value = minutesToLabel(task.endTimeMinutes);
       preInput.value = String(task.preReminderMinutes ?? 10);
+      if (task.details) commentInput.value = task.details;
       endInput.disabled = !startInput.value;
     });
   }
@@ -62,6 +73,7 @@ export function openTaskEditor({ date, todo = null, onSaved } = {}) {
       endTimeMinutes: labelToMinutes(endInput.value),
       preReminderMinutes: Number(preInput.value) || 0,
       done: todo?.done ?? false,
+      comment: commentInput.value.trim(),
     });
     toast(isEdit ? 'Task updated' : 'Task added');
     if (onSaved) onSaved();
@@ -76,6 +88,7 @@ export function openTaskEditor({ date, todo = null, onSaved } = {}) {
       field('Start time', startInput),
       field('End time', endInput),
       field('Remind me before (minutes)', preInput),
+      field('Comment', commentInput),
       h('div', { class: 'helper small muted', text: 'Alarms and reminders ring on the Android app.' })),
     actions: [
       isEdit ? {
