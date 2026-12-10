@@ -7,6 +7,7 @@ import { header } from '../components.js';
 import { noteProgress, projectLastActivityAt, statusCounts, store } from '../store.js';
 import { openProjectEditor } from '../project-dialogs.js';
 import { navigate } from '../router.js';
+import { DSH_LOGIN_URL } from '../config.js';
 
 function projectCard(project) {
   const counts = statusCounts(project);
@@ -48,6 +49,15 @@ export function projectsScreen() {
       title: 'Projects',
       right: [
         h('button', { class: 'btn btn-outline btn-sm', text: 'Notes', onclick: () => navigate('/notes') }),
+        h('a', {
+          class: 'btn btn-outline btn-sm',
+          href: DSH_LOGIN_URL,
+          target: '_blank',
+          rel: 'noopener noreferrer',
+          title: 'Open DSH in a new tab (Tailscale required)',
+          'aria-label': 'Open DSH in a new tab',
+          text: 'DSH',
+        }),
         h('button', { class: 'btn btn-primary btn-sm', text: '+ New project', onclick: () => openProjectEditor({}) }),
       ],
     }),
