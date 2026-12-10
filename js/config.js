@@ -8,12 +8,6 @@ export const firebaseConfig = {
   appId: '1:695841847353:web:09a25303e122e53e03b5e8',
 };
 
-// Temporary DSH integration. The deployed GUI is cross-origin and authenticates
-// with a SameSite=Strict cookie, so an iframe cannot work reliably (third-party
-// cookie blocking). The Projects page links to this top-level /login shortcut in
-// a new tab instead; the shortcut establishes the DSH session cookie there.
-export const DSH_LOGIN_URL = 'https://dsh-vps.tail0a57a7.ts.net/login';
-
 export const SITE = {
   name: '90d',
   tagline: 'Hobbies tracker',

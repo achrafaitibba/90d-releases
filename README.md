@@ -42,10 +42,7 @@ Settings; mobile web: a fifth **Projects** bottom-nav item):
 
 - **Projects** — a kanban board with an ordered, **editable status list** per
   project (defaults `Todo`, `In progress`, `Dev`, `Prod`), a default status used
-  for new tickets, ticket add/edit/move/delete and a project colour. The
-  Projects header also has a temporary **DSH** button next to **+ New project**
-  that opens the deployed DSH GUI in a new tab (Tailscale required; see
-  [`../docs/DSH_INTEGRATION.md`](../docs/DSH_INTEGRATION.md)).
+  for new tickets, ticket add/edit/move/delete and a project colour.
 - **Notes** — checklist notes (title + rows with a checkbox and an optional
   hidden long-text *Details* section per row; tickets have the same details
   field, mirrored with the linked row). A project's note
