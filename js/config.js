@@ -27,5 +27,7 @@ export const isFirebaseConfigured = Boolean(
 // v12 adds label registry, status templates, ticket priority/labels/dates and
 // note manual ordering (see docs/PROJECTS_V2.md); v13 adds cancellable hobby
 // occurrences, custom-task comments/cancel state, numeric targets, project done
-// status and project/note pins (see docs/FEATURES_V13.md).
-export const SNAPSHOT_SCHEMA = 13;
+// status and project/note pins (see docs/FEATURES_V13.md); v14 adds ticket
+// attachment metadata (bytes live in users/{uid}/sync/att_{id}, never in the
+// snapshot) and keeps every other collection unchanged (docs/FEATURES_V14.md).
+export const SNAPSHOT_SCHEMA = 14;

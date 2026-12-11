@@ -28,17 +28,21 @@ import {
   getRedirectResult, signOut, setPersistence, browserLocalPersistence,
 } from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-auth.js';
 import {
-  getFirestore, doc, onSnapshot, getDoc, runTransaction, writeBatch,
+  getFirestore, doc, onSnapshot, getDoc, setDoc, deleteDoc, runTransaction, writeBatch,
 } from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-firestore.js';
 
-import { firebaseConfig, SNAPSHOT_SCHEMA } from './config.js';
+import { DEMO, firebaseConfig, SNAPSHOT_SCHEMA } from './config.js';
 import {
   DOMAINS, snapshotBytes,
   BACKUP_DOC_MAX_BYTES, BACKUP_REASONS, backupCollectionName, backupHash,
   domainRecordCount, guardBlockMessage, normaliseBackupManifest,
-  planBackupWrite, planMergeWrite, readDomainManifest, validateBackupForRestore,
-  withDomainManifest,
+  planBackupDeletion, planBackupWrite, planMergeWrite, readDomainManifest,
+  validateBackupForRestore, withDomainManifest,
 } from './snapshot.js';
+import {
+  base64Clean, demoDeleteAttachment, demoFetchAttachment, demoUploadAttachment,
+  safeAttachmentName, safeMime,
+} from './attachments.js';
 
 // Manifest document path (see the note above; shared with Android).
 const BACKUP_META_COLLECTION = 'backup_meta';
@@ -574,6 +578,107 @@ export function restoreBackup(uid, domain, versionId) {
     await cleanupBackupDocs(uid, domain, outcome.prunedIds);
     return outcome;
   });
+}
+
+/**
+ * Delete selected backups of one domain (Settings → Backups, v14). One
+ * transaction: read the retention manifest, keep the latest entry no matter
+ * what, delete the requested backup documents and rewrite the manifest without
+ * them. Returns `{ deleted, skipped, latestId }`. A permission error surfaces
+ * the same "rules not deployed" message as the rest of the backup panel.
+ */
+export function deleteBackups(uid, domain, ids) {
+  return withBackupRulesError(async () => {
+    return runTransaction(firestore, async (tx) => {
+      const metaRef = backupMetaRef(uid);
+      const metaSnap = await tx.get(metaRef);
+      const manifest = metaSnap.exists() ? (metaSnap.data() || {}) : {};
+      const plan = planBackupDeletion(readDomainManifest(manifest, domain), ids);
+      if (plan.changed) {
+        for (const id of plan.deleteIds) tx.delete(backupDocRef(uid, domain, id));
+        tx.set(metaRef, withDomainManifest(manifest, domain, plan.nextManifest));
+      }
+      return { deleted: plan.deleteIds, skipped: plan.skippedIds, latestId: plan.latestId };
+    });
+  });
+}
+
+// ---------------------------------------------------- attachment documents (v14)
+//
+// Attachment metadata lives in the sync snapshot (`ticket.attachments`), but the
+// bytes live in one Firestore document per attachment at the already-allowed
+// path `users/{uid}/sync/att_{id}` (docs/FEATURES_V14.md §1). In demo mode (or
+// before initFirebase) the helpers use the in-memory Map from attachments.js so
+// `?demo=1` exercises the full editor without a backend.
+
+function attachmentDocRef(uid, id) {
+  return doc(firestore, 'users', uid, 'sync', `att_${id}`);
+}
+
+function useMemoryAttachments() {
+  // DEMO: never touch Firestore, even if the SDK happens to be initialised
+  // (firebase-backup-fakes.cjs does initialise it inside a demo page).
+  return DEMO || !firestore;
+}
+
+/** Create/replace one attachment document. Returns the stored document. */
+export async function uploadAttachment(uid, payload = {}) {
+  const id = Number(payload.id);
+  if (!Number.isFinite(id) || id <= 0) throw new Error('Attachment id is missing');
+  const record = {
+    id,
+    ticketId: Number(payload.ticketId) || 0,
+    name: safeAttachmentName(payload.name),
+    mime: safeMime(payload.mime),
+    size: Math.max(0, Math.floor(Number(payload.size) || 0)),
+    data: base64Clean(payload.data),
+    createdAt: Number(payload.createdAt) || Date.now(),
+  };
+  if (useMemoryAttachments()) {
+    await demoUploadAttachment(uid, record);
+    return record;
+  }
+  await setDoc(attachmentDocRef(uid, id), record);
+  return record;
+}
+
+/** One attachment document (with `data` base64) or null when missing. */
+export async function fetchAttachment(uid, id) {
+  const attachmentId = Number(id);
+  if (!Number.isFinite(attachmentId) || attachmentId <= 0) return null;
+  if (useMemoryAttachments()) return demoFetchAttachment(uid, attachmentId);
+  const snap = await getDoc(attachmentDocRef(uid, attachmentId));
+  return snap.exists() ? (snap.data() || null) : null;
+}
+
+/** Delete one attachment document (idempotent; missing docs are fine). */
+export async function deleteAttachment(uid, id) {
+  const attachmentId = Number(id);
+  if (!Number.isFinite(attachmentId) || attachmentId <= 0) return false;
+  if (useMemoryAttachments()) {
+    await demoDeleteAttachment(uid, attachmentId);
+    return true;
+  }
+  await deleteDoc(attachmentDocRef(uid, attachmentId));
+  return true;
+}
+
+/**
+ * Best-effort deletion of several attachment documents (ticket/project delete).
+ * Failures are logged and never block the local deletion.
+ */
+export async function deleteAttachmentDocs(uid, attachments) {
+  const results = [];
+  for (const attachment of Array.isArray(attachments) ? attachments : []) {
+    try {
+      await deleteAttachment(uid, attachment?.id ?? attachment);
+      results.push(true);
+    } catch (err) {
+      console.warn(`Could not delete attachment ${attachment?.id}: ${err?.message || err}`);
+      results.push(false);
+    }
+  }
+  return results;
 }
 
 // ------------------------------------------------------------ one-off reads

@@ -12,15 +12,18 @@ import { header, syncPillSlot } from '../components.js';
 import { domainPill } from '../shell.js';
 import {
   beginDestructiveWrite, cancelDestructiveWrite, clearHobbiesData, clearManagementData,
-  flushPublish, importHobbiesData, importManagementData, listLocalBackups,
+  deleteLocalBackups, flushPublish, importHobbiesData, importManagementData, listLocalBackups,
   localBackupsStatus, resetTracking, setChallengeStart, store,
 } from '../store.js';
-import { backupNow, getBackup, isBackupRulesError, listBackups, restoreBackup } from '../firebase.js';
+import {
+  backupNow, deleteBackups, getBackup, isBackupRulesError, listBackups, restoreBackup,
+} from '../firebase.js';
 import { setThemeMode, themeMode } from '../theme.js';
 import { SNAPSHOT_SCHEMA } from '../config.js';
 
-function settingRow({ title, sub, control, emoji }) {
+function settingRow({ title, sub, control, emoji, leading = null }) {
   return h('div', { class: 'setting-row' },
+    leading ? h('div', { class: 'setting-leading' }, leading) : null,
     h('div', { class: 'setting-main' },
       h('div', { class: 'setting-title', text: emoji ? `${emoji} ${title}` : title }),
       sub ? h('div', { class: 'setting-sub', text: sub }) : null),
@@ -252,8 +255,17 @@ const LOCAL_REASON_LABELS = {
 };
 
 const backupPanels = {
-  [DOMAINS.HOBBY]: { at: 0, loading: false, error: null, cloudUnavailable: null, manifest: null, docs: {}, local: null, localStatus: null, expanded: false },
-  [DOMAINS.MANAGEMENT]: { at: 0, loading: false, error: null, cloudUnavailable: null, manifest: null, docs: {}, local: null, localStatus: null, expanded: false },
+  [DOMAINS.HOBBY]: {
+    at: 0, loading: false, error: null, cloudUnavailable: null, manifest: null, docs: {},
+    local: null, localStatus: null, expanded: false,
+    // v14: multi-select deletion state (ids) for the cloud and local lists.
+    cloudSel: new Set(), localSel: new Set(),
+  },
+  [DOMAINS.MANAGEMENT]: {
+    at: 0, loading: false, error: null, cloudUnavailable: null, manifest: null, docs: {},
+    local: null, localStatus: null, expanded: false,
+    cloudSel: new Set(), localSel: new Set(),
+  },
 };
 
 function domainLabel(domain) {
@@ -374,6 +386,121 @@ function backupRulesWarning(domain) {
       h('div', { class: 'backup-rules-hint', text: 'Sync, imports and local device backups keep working. This warning disappears automatically once the rules are deployed.' })));
 }
 
+// ------------------------------------------------- v14 multi-select deletion
+// The latest backup of each list is never deletable (contract): it powers the
+// automatic pre-write backup policy and stays restorable. Checkboxes select the
+// older ones; "Select all" selects every deletable id (including rows hidden by
+// the collapsed preview) and "Delete selected (n)" confirms before deleting.
+
+function cloudDeletableIds(panel) {
+  const entries = panel.manifest?.entries || [];
+  return entries.slice(1).map((entry) => entry.id);
+}
+
+function localDeletableIds(panel) {
+  const records = panel.local || [];
+  return records.slice(1).map((record) => record.id);
+}
+
+/** Keep only ids that still exist and are deletable (latest always excluded). */
+function pruneSelection(domain) {
+  const panel = backupPanels[domain];
+  const cloud = new Set(cloudDeletableIds(panel));
+  for (const id of [...panel.cloudSel]) if (!cloud.has(id)) panel.cloudSel.delete(id);
+  const local = new Set(localDeletableIds(panel));
+  for (const id of [...panel.localSel]) if (!local.has(id)) panel.localSel.delete(id);
+}
+
+function selectionBar(domain, kind) {
+  const panel = backupPanels[domain];
+  const cloud = kind === 'cloud';
+  const deletable = cloud ? cloudDeletableIds(panel) : localDeletableIds(panel);
+  if (!deletable.length) return null;
+  const selected = cloud ? panel.cloudSel : panel.localSel;
+  const allSelected = selected.size === deletable.length;
+  const allBox = h('input', {
+    type: 'checkbox',
+    class: `backup-select-all ${kind}-select-all`,
+    checked: allSelected,
+    'aria-label': `Select all deletable ${cloud ? 'cloud' : 'local'} backups`,
+  });
+  allBox.indeterminate = selected.size > 0 && !allSelected;
+  allBox.addEventListener('change', () => {
+    selected.clear();
+    if (allBox.checked) deletable.forEach((id) => selected.add(id));
+    requestRender();
+  });
+  return h('div', { class: 'backup-select-bar' },
+    h('label', { class: 'row', style: { gap: '8px', cursor: 'pointer' } },
+      allBox,
+      h('span', { class: 'small', text: cloud ? 'Select all cloud backups' : 'Select all local backups' })),
+    h('button', {
+      type: 'button',
+      class: `btn btn-danger btn-sm backup-delete-selected ${kind}-delete-selected`,
+      text: `Delete selected (${selected.size})`,
+      disabled: selected.size === 0 || panel.loading,
+      onclick: () => confirmDeleteSelected(domain, kind),
+    }));
+}
+
+function selectionCheckbox(domain, kind, id, latest) {
+  const panel = backupPanels[domain];
+  const selected = kind === 'cloud' ? panel.cloudSel : panel.localSel;
+  const box = h('input', {
+    type: 'checkbox',
+    class: `backup-row-checkbox ${kind}-row-checkbox`,
+    'data-backup-id': id,
+    checked: !latest && selected.has(id),
+    disabled: latest,
+    title: latest ? 'The latest backup is always kept' : 'Select this backup for deletion',
+    'aria-label': latest ? 'Latest backup (always kept)' : 'Select backup for deletion',
+  });
+  box.addEventListener('change', () => {
+    if (latest) return;
+    if (box.checked) selected.add(id);
+    else selected.delete(id);
+    requestRender();
+  });
+  return box;
+}
+
+function confirmDeleteSelected(domain, kind) {
+  const panel = backupPanels[domain];
+  const cloud = kind === 'cloud';
+  const selected = cloud ? panel.cloudSel : panel.localSel;
+  const ids = [...selected];
+  if (!ids.length) return;
+  const label = domainLabel(domain);
+  const noun = cloud ? 'cloud' : 'local device';
+  dialog({
+    title: `Delete ${ids.length} ${label} ${noun} backup${ids.length === 1 ? '' : 's'}?`,
+    body: h('div', null,
+      h('p', { style: { margin: '0 0 8px' }, text: `This permanently deletes ${ids.length} ${noun} backup${ids.length === 1 ? '' : 's'} of the ${label} data.` }),
+      h('p', { class: 'small muted', style: { margin: 0 }, text: 'Deletion cannot be undone. The latest backup of each kind is always kept and stays restorable; current data is not affected.' })),
+    actions: [
+      { label: 'Cancel', kind: 'ghost' },
+      {
+        label: `Delete ${ids.length}`,
+        kind: 'danger',
+        onClick: async () => {
+          try {
+            const result = cloud
+              ? await deleteBackups(backupUid(), domain, ids)
+              : await deleteLocalBackups(domain, ids);
+            const deleted = result?.deleted?.length || 0;
+            toast(`${deleted} ${noun} backup${deleted === 1 ? '' : 's'} deleted${result?.skipped?.length ? ' · latest kept' : ''}`);
+          } catch (err) {
+            toast(err?.message || 'Could not delete the backups', 'error');
+          }
+          selected.clear();
+          await loadBackups(domain, { force: true });
+          requestRender();
+        },
+      },
+    ],
+  });
+}
+
 function backupButtons(domain, entry) {
   return h('div', { class: 'row backup-actions', style: { gap: '6px' } },
     h('button', {
@@ -394,17 +521,21 @@ function remoteBackupRows(domain) {
   const entries = panel.manifest?.entries || [];
   if (!entries.length) return [];
   const shown = panel.expanded ? entries : entries.slice(0, BACKUP_LIST_PREVIEW);
-  return shown.map((entry) => {
+  const bar = selectionBar(domain, 'cloud');
+  const rows = shown.map((entry, index) => {
     const meta = panel.docs[entry.id];
     const schema = meta && meta.schemaVersion ? `v${meta.schemaVersion} · ` : '';
     const missing = meta === null ? ' · no longer on the server' : '';
+    const latest = index === 0;
     return settingRow({
       emoji: '🧾',
-      title: `${reasonLabel(entry.reason)} backup`,
+      title: `${reasonLabel(entry.reason)} backup${latest ? ' · latest' : ''}`,
       sub: `${backupWhen(entry.createdAt)} · ${schema}${formatBytes(entry.bytes)} · ${entry.id}${missing}`,
+      leading: selectionCheckbox(domain, 'cloud', entry.id, latest),
       control: backupButtons(domain, entry),
     });
   });
+  return bar ? [bar, ...rows] : rows;
 }
 
 function localBackupRows(domain) {
@@ -424,22 +555,28 @@ function localBackupRows(domain) {
     })];
   }
   const shown = panel.expanded ? records : records.slice(0, BACKUP_LIST_PREVIEW);
-  return shown.map((record) => settingRow({
-    emoji: '💾',
-    title: `Local backup · ${reasonLabel(record.reason, true)}`,
-    sub: `${backupWhen(record.createdAt)} · ${record.schemaVersion ? `v${record.schemaVersion} · ` : ''}${formatBytes(record.bytes)} · saved on this device`,
-    control: h('div', { class: 'row backup-actions', style: { gap: '6px' } },
-      h('button', {
-        class: 'btn btn-outline btn-sm',
-        text: 'Restore',
-        onclick: () => confirmRestoreLocal(domain, record),
-      }),
-      h('button', {
-        class: 'btn btn-ghost btn-sm',
-        text: 'Download',
-        onclick: () => downloadLocalBackup(domain, record),
-      })),
-  }));
+  const rows = shown.map((record, index) => {
+    const latest = index === 0;
+    return settingRow({
+      emoji: '💾',
+      title: `Local backup · ${reasonLabel(record.reason, true)}${latest ? ' · latest' : ''}`,
+      sub: `${backupWhen(record.createdAt)} · ${record.schemaVersion ? `v${record.schemaVersion} · ` : ''}${formatBytes(record.bytes)} · saved on this device`,
+      leading: selectionCheckbox(domain, 'local', record.id, latest),
+      control: h('div', { class: 'row backup-actions', style: { gap: '6px' } },
+        h('button', {
+          class: 'btn btn-outline btn-sm',
+          text: 'Restore',
+          onclick: () => confirmRestoreLocal(domain, record),
+        }),
+        h('button', {
+          class: 'btn btn-ghost btn-sm',
+          text: 'Download',
+          onclick: () => downloadLocalBackup(domain, record),
+        })),
+    });
+  });
+  const bar = selectionBar(domain, 'local');
+  return bar ? [bar, ...rows] : rows;
 }
 
 function totalBackups(panel) {
@@ -456,6 +593,7 @@ function hiddenBackups(panel) {
 function backupGroup(domain) {
   const panel = backupPanels[domain];
   if (!panel.at && !panel.loading) loadBackupsSoon(domain);
+  pruneSelection(domain);
   const label = domainLabel(domain);
   const rows = [];
   const rulesWarning = backupRulesWarning(domain);

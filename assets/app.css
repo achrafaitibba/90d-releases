@@ -1409,3 +1409,129 @@ body.board-dragging, body.board-dragging * { cursor: grabbing !important; }
   background: var(--surface-2); border-radius: 9px; overflow-wrap: anywhere;
 }
 .ticket-url-value { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; }
+
+/* ============================================================ v14 features */
+
+/* -- Feature A: ticket attachments --------------------------------------- */
+.attachment-field { margin-top: 4px; }
+.attachment-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.attachment-count { margin-left: auto; font-variant-numeric: tabular-nums; }
+.attachment-list { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.attachment-row {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  border: 1px solid var(--border); border-radius: 10px; padding: 7px 9px;
+}
+.attachment-main { display: flex; align-items: center; gap: 9px; min-width: 0; flex: 1 1 180px; }
+.attachment-thumb {
+  width: 44px; height: 44px; flex: 0 0 44px; border-radius: 8px;
+  background: var(--surface-2); display: flex; align-items: center;
+  justify-content: center; overflow: hidden; cursor: zoom-in;
+}
+.attachment-thumb-img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.attachment-thumb-loading { color: var(--text-3); cursor: default; }
+.attachment-file-icon {
+  width: 38px; height: 44px; flex: 0 0 38px; display: flex;
+  align-items: center; justify-content: center; font-size: 22px;
+}
+.attachment-info { min-width: 0; }
+.attachment-name {
+  font-size: 13px; font-weight: 600;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%;
+}
+.attachment-meta { margin-top: 1px; }
+.attachment-actions { display: flex; gap: 4px; flex-wrap: wrap; }
+.attachment-preview {
+  flex: 1 1 100%; border-top: 1px dashed var(--border);
+  padding-top: 8px; margin-top: 2px;
+}
+.attachment-preview-text {
+  max-height: 240px; overflow: auto; margin: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px; white-space: pre-wrap; word-break: break-word;
+  background: var(--bg); border-radius: 8px; padding: 8px;
+}
+.attachment-preview-img { max-width: 100%; max-height: 320px; border-radius: 8px; display: block; }
+.attachment-preview-embed { width: 100%; height: 360px; border: 0; border-radius: 8px; background: var(--surface-2); }
+.attachment-empty { padding: 8px 0; }
+.attachment-help { margin-top: 6px; }
+.ticket-attach-badge { flex: 0 0 auto; }
+
+/* -- Feature C: live free-hours hint in the time editors ----------------- */
+.free-hours { margin: 2px 0 4px; display: flex; flex-direction: column; gap: 2px; }
+.free-hours-line { font-size: 12px; color: var(--text-2); line-height: 1.45; overflow-wrap: anywhere; }
+.free-hours-free { font-weight: 600; color: var(--primary-strong); }
+
+/* -- Feature D: backup multi-select deletion ----------------------------- */
+.setting-leading { flex: 0 0 auto; display: flex; align-items: center; }
+.backup-row-checkbox,
+.backup-select-all { width: 16px; height: 16px; accent-color: var(--primary); cursor: pointer; }
+.backup-row-checkbox:disabled { cursor: default; opacity: 0.45; }
+.backup-select-bar {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 10px; padding: 9px 15px; flex-wrap: wrap;
+  background: var(--surface-2); border-top: 1px solid var(--border);
+}
+
+/* -- Feature E: a glowing 2px ring for exactly-100% days ----------------- */
+.cal-cell.complete {
+  background: color-mix(in srgb, var(--primary-soft) 60%, transparent);
+  box-shadow:
+    inset 0 0 0 2px var(--primary),
+    0 0 10px 1px color-mix(in srgb, var(--primary) 45%, transparent);
+}
+.cal-cell.complete.today {
+  box-shadow:
+    inset 0 0 0 2px var(--primary),
+    0 0 12px 2px color-mix(in srgb, var(--primary) 55%, transparent);
+}
+.cal-cell.complete.selected {
+  background: var(--primary);
+  color: var(--on-primary);
+  box-shadow:
+    inset 0 0 0 2px var(--on-primary),
+    0 0 12px 2px color-mix(in srgb, var(--primary) 60%, transparent);
+}
+
+/* -- Feature F: per-subtask activity summary (RTL-safe order) ------------ */
+.log-subtasks {
+  display: flex; flex-wrap: wrap; direction: ltr;
+  gap: 2px 12px; margin-top: 4px; padding-left: 28px;
+}
+.log-subtask { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--text-2); }
+.log-subtask .log-mark { font-size: 12px; }
+.log-subtask-name { unicode-bidi: isolate; }
+
+/* v14 A: read-only attachments inside an expanded ticket/note Details area */
+.ticket-card-attachments {
+  display: flex; flex-direction: column; gap: 6px;
+  margin-top: 8px; border-top: 1px dashed var(--border); padding-top: 8px;
+  width: 100%;
+}
+.ticket-card-attachment { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; }
+button.ticket-card-attachment-image {
+  flex-direction: column; align-items: flex-start; gap: 4px;
+  border: 1px solid var(--border); border-radius: 9px;
+  padding: 6px; background: var(--bg); cursor: zoom-in;
+}
+button.ticket-card-attachment-image:hover { border-color: var(--primary); }
+.ticket-card-attachment-thumb {
+  display: flex; align-items: center; justify-content: center;
+  width: 100%; min-height: 40px; max-height: 130px; overflow: hidden;
+  border-radius: 6px; background: var(--surface-2);
+}
+.ticket-card-attachment-thumb-img { max-width: 100%; max-height: 130px; display: block; object-fit: contain; }
+.ticket-card-attachment-loading { color: var(--text-3); font-size: 12px; height: 40px; }
+.ticket-card-attachment-name {
+  font-size: 12px; font-weight: 600; max-width: 100%;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.ticket-card-attachment-meta { font-size: 10.5px; }
+.ticket-card-attachment-file {
+  border: 1px solid var(--border); border-radius: 9px;
+  padding: 6px 8px; background: var(--bg);
+}
+.ticket-card-attachment-file-icon { font-size: 16px; flex: 0 0 auto; }
+.ticket-card-attachment-file-info { min-width: 0; flex: 1; }
+.ticket-card-attachment-download { flex: 0 0 auto; }
+.ticket-attachment-preview { text-align: center; }
+.ticket-attachment-preview-img { max-width: 100%; max-height: 60vh; border-radius: 10px; }

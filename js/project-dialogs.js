@@ -7,11 +7,13 @@ import { icon } from './icons.js';
 import { datetimeLabel, fromDatetimeLocalValue, toDatetimeLocalValue } from './dates.js';
 import { labelChip, priorityBadge } from './components.js';
 import { copyText } from './clipboard.js';
+import { ticketAttachmentsEditor } from './attachment-editor.js';
+import { deleteAttachmentDocs } from './firebase.js';
 import { ticketAsText, ticketUrl } from './ticket-text.js';
 import {
   LABEL_COLORS, cloneTicketToProject, createLabel, createProject, createTicket,
   defaultStatuses, deleteProject, deleteStatusTemplate, deleteTicket,
-  moveNoteRowsToProject, moveTicketToProject, saveStatusTemplate, store,
+  moveNoteRowsToProject, moveTicketToProject, nextId, saveStatusTemplate, store,
   updateLabel, updateNoteRow, updateProject, updateTicket, deleteLabel,
 } from './store.js';
 import { navigate } from './router.js';
@@ -460,7 +462,12 @@ export function openProjectEditor({ project = null, onSaved } = {}) {
                   label: 'Delete',
                   kind: 'danger',
                   onClick: () => {
+                    // v14: best-effort attachment doc cleanup for the project's tickets.
+                    const gone = store.db.tickets
+                      .filter((t) => t.projectId === project.id)
+                      .flatMap((t) => t.attachments || []);
                     deleteProject(project.id);
+                    deleteAttachmentDocs(store.user?.uid, gone).catch(() => {});
                     navigate('/projects');
                   },
                 },
@@ -493,6 +500,8 @@ export function openTicketEditor({ ticket = null, projectId, defaultStatusId = n
   const labels = labelsPicker(ticket?.labelIds || []);
   const created = createdField(ticket?.createdAt);
   const moveSection = isEdit ? moveCloneSection(ticket, project, onSaved) : null;
+  // v14: attachments editor — bytes are only uploaded on Save.
+  const attachments = ticketAttachmentsEditor({ ticket });
 
   // Copy the ticket as plain text (current, unsaved field values included) so it
   // can be pasted into a coding agent. Optional `[labels]` first line, then the
@@ -506,6 +515,8 @@ export function openTicketEditor({ ticket = null, projectId, defaultStatusId = n
       title: titleInput.value,
       description: descInput.value,
       labels: currentLabelNames(),
+      // v14 G: the current (unsaved) priority prefix goes on the title line.
+      priority: priority.value(),
     }));
     toast(
       copied ? 'Ticket copied — paste it into your coding agent' : 'Could not copy the ticket',
@@ -533,7 +544,7 @@ export function openTicketEditor({ ticket = null, projectId, defaultStatusId = n
       text: 'Copies the ticket labels, title and details as plain text for a coding agent.',
     }));
 
-  const save = () => {
+  const save = async () => {
     const title = titleInput.value.trim();
     if (!title) { toast('Give the ticket a title', 'error'); return false; }
     const payload = {
@@ -546,8 +557,23 @@ export function openTicketEditor({ ticket = null, projectId, defaultStatusId = n
     };
     const createdAt = created.value();
     if (createdAt != null && createdAt > 0) payload.createdAt = createdAt;
+    // v14: pre-allocate the id for a new ticket so the attachment documents can
+    // carry their ticketId; for an edit the id already exists.
+    const ticketId = isEdit ? ticket.id : nextId();
+    let metadata;
+    try {
+      // Upload new bytes first; a failure aborts the whole save (nothing is
+      // written to the ticket and this save's uploads are cleaned up).
+      metadata = await attachments.prepareSave(ticketId);
+    } catch (err) {
+      toast(`Could not upload the attachments: ${err?.message || err}`, 'error');
+      return false;
+    }
+    payload.attachments = metadata;
     if (isEdit) updateTicket(ticket.id, payload);
-    else createTicket(project.id, payload);
+    else createTicket(project.id, { ...payload, id: ticketId });
+    // Then delete the documents of removed attachments (best effort).
+    attachments.afterSave().catch(() => {});
     toast(isEdit ? 'Ticket updated' : 'Ticket added');
     if (onSaved) onSaved();
     return true;
@@ -559,6 +585,7 @@ export function openTicketEditor({ ticket = null, projectId, defaultStatusId = n
     body: h('div', null,
       field('Title', titleInput),
       field('Details (long text)', descInput),
+      attachments.node,
       copySection,
       field('Status', statusSelect),
       h('label', { class: 'checkbox-row' }, doneInput, h('span', { text: 'Done' })),
@@ -582,7 +609,9 @@ export function openTicketEditor({ ticket = null, projectId, defaultStatusId = n
                 label: 'Delete',
                 kind: 'danger',
                 onClick: () => {
+                  const gone = ticket.attachments || [];
                   deleteTicket(ticket.id);
+                  deleteAttachmentDocs(store.user?.uid, gone).catch(() => {});
                   toast('Ticket deleted');
                   if (onSaved) onSaved();
                 },

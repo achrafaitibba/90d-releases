@@ -8,6 +8,7 @@ import { startRouter, route, currentRoute } from './router.js';
 import { store, flushPublish, resetLocalState } from './store.js';
 import { DOMAINS, parseSnapshot } from './snapshot.js';
 import buildDemoSnapshot from './demo.js';
+import { seedDemoAttachments } from './attachments.js';
 import {
   initFirebase, watch, mergeWriteHobbies, mergeWriteManagement, readHobbies, readManagement,
   completeRedirectSignIn, signOutUser, friendlyAuthError,
@@ -89,6 +90,7 @@ function renderNow() {
 }
 
 function loadDemo() {
+  seedDemoAttachments(); // in-memory bytes for the demo ticket's attachments
   store.db = parseSnapshot(buildDemoSnapshot());
   store.remoteState = 'ready';
   store.lastRemoteAt = Date.now();

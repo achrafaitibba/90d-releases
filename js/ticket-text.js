@@ -1,5 +1,5 @@
 // Plain-text export of a ticket for the editor's "Copy as text" action, plus
-// the derived ticket permalink (docs/FEATURES_V13.md §9-§10).
+// the derived ticket permalink (docs/FEATURES_V13.md §9-§10, FEATURES_V14.md §7).
 // The Android client produces the exact same block/URL (TicketShare.kt), so a
 // ticket copied on either device can be pasted into a coding agent unchanged.
 
@@ -23,18 +23,26 @@ function sortedLabelNames(labels) {
   });
 }
 
+/** Priority prefix `[P1]`/`[P2]`/`[P3]`; '' for 0/none (clamped 0..3). */
+export function priorityPrefix(priority) {
+  const value = Math.min(3, Math.max(0, Math.round(Number(priority) || 0)));
+  return value ? `[P${value}] ` : '';
+}
+
 /**
  * Minimal paste-ready ticket text: an optional `[labels]` first line (omitted
- * entirely when the ticket has no labels), then the ticket title, a blank line
- * and the long-text details. No other metadata is included and empty details
- * yield just the title line. The block always ends with exactly one newline.
+ * entirely when the ticket has no labels), then the ticket title prefixed with
+ * `[P<n>] ` when the priority is 1..3 (v14 G), a blank line and the long-text
+ * details. No other metadata is included and empty details yield just the title
+ * line. The block always ends with exactly one newline.
  */
-export function ticketAsText({ title = '', description = '', labels = [] } = {}) {
+export function ticketAsText({ title = '', description = '', labels = [], priority = 0 } = {}) {
   const name = String(title || '').trim() || 'Untitled ticket';
   const details = String(description || '').trim();
   const labelNames = sortedLabelNames(labels);
   const labelLine = labelNames.length ? `[${labelNames.join(', ')}]\n` : '';
-  return details ? `${labelLine}${name}\n\n${details}\n` : `${labelLine}${name}\n`;
+  const titleLine = `${priorityPrefix(priority)}${name}`;
+  return details ? `${labelLine}${titleLine}\n\n${details}\n` : `${labelLine}${titleLine}\n`;
 }
 
 /**

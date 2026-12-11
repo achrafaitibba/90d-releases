@@ -8,6 +8,7 @@ import {
   noteProgress, reorderTicket, setProjectPinned, store, ticketMatchesFilters, ticketsForStatus,
 } from '../store.js';
 import { openLabelsManager, openProjectEditor, openTicketEditor } from '../project-dialogs.js';
+import { inlineTicketAttachments } from '../ticket-attachment-view.js';
 import { goBack, navigate } from '../router.js';
 
 // Multi-select priority filter (v13, OR over ticket.priority: 1/2/3).
@@ -346,10 +347,15 @@ function labelFilterBar() {
 }
 
 function ticketCard(ticket) {
-  const hasDetails = Boolean((ticket.description || '').trim());
+  const hasDescription = Boolean((ticket.description || '').trim());
   const chips = labelChips(ticket.labelIds);
+  // v14 A: image/file attachments render inside the expanded Details only and
+  // are fetched lazily on expand (collapsed cards never touch Firestore).
+  const attachments = inlineTicketAttachments(ticket);
+  const hasDetails = hasDescription || attachments.count > 0;
   const details = h('div', { class: 'ticket-details', hidden: true },
-    h('div', { class: 'ticket-details-text', text: ticket.description || '' }));
+    hasDescription ? h('div', { class: 'ticket-details-text', text: ticket.description }) : null,
+    attachments.node);
   const detailsBtn = hasDetails
     ? h('button', {
       class: 'ticket-details-btn',
@@ -360,6 +366,7 @@ function ticketCard(ticket) {
         e.stopPropagation();
         details.hidden = !details.hidden;
         detailsBtn.classList.toggle('open', !details.hidden);
+        if (!details.hidden) attachments.load();
       },
     })
     : null;
@@ -377,6 +384,14 @@ function ticketCard(ticket) {
   h('div', { class: 'ticket-title-row' },
     priorityBadge(ticket.priority),
     h('span', { class: 'ticket-title', text: ticket.title }),
+    // v14 A: attachment count chip (bytes are never loaded on the board).
+    ticket.attachments && ticket.attachments.length
+      ? h('span', {
+        class: 'badge badge-neutral ticket-attach-badge',
+        title: `${ticket.attachments.length} attachment${ticket.attachments.length === 1 ? '' : 's'}`,
+        text: `📎 ${ticket.attachments.length}`,
+      })
+      : null,
     ticket.done ? h('span', { class: 'badge badge-primary', text: 'done' }) : null),
   chips.length ? h('div', { class: 'label-row ticket-label-row' }, chips) : null,
   h('div', { class: 'ticket-meta' },

@@ -383,6 +383,16 @@ export function achievementStats(db, key) {
   return { earned, total, pct, label: achievementPercentLabel(pct) };
 }
 
+/**
+ * A day "glows" on the calendar when its importance-weighted achievement is
+ * exactly 100% and at least one weighted item exists (v14 feature E). Rating /
+ * completed flag are deliberately NOT used.
+ */
+export function isDayComplete(db, key) {
+  const stats = achievementStats(db, key);
+  return stats.total > 0 && stats.pct === 100;
+}
+
 /** "5/10 hobbies" breakdown for the summary card. */
 export function summaryBreakdown(db, key) {
   const parts = [];
@@ -617,6 +627,10 @@ export function dayLogLines(db, key) {
         hobby,
         done,
         detail: '',
+        // v14 F: ordered {name, done} list rendered as separate LTR items so
+        // RTL/Arabic names can never reorder the ✓/✗ marks.
+        subtasks: subs.map((s) => ({ name: s.name, done: doneIds.has(s.id) })),
+        // Kept for compatibility; the day view renders `subtasks` when present.
         subDetail: subs.map((s) => `${doneIds.has(s.id) ? '✓' : '✗'} ${s.name}`).join('  '),
         comment,
         sessions: 0,

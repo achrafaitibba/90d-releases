@@ -3,6 +3,7 @@
 
 import { h, dialog, toast } from '../dom.js';
 import { labelToMinutes, minutesToLabel } from '../dates.js';
+import { bindFreeHours, freeHoursSection } from '../free-hours-ui.js';
 import {
   deleteLibraryTask, deleteTodo, saveLibraryTask, saveTodo, store,
 } from '../store.js';
@@ -40,6 +41,18 @@ export function openTaskEditor({ date, todo = null, onSaved } = {}) {
     endInput.disabled = !startInput.value;
     if (!startInput.value) endInput.value = '';
   });
+  // v14: the day's free hours update live; the draft being edited is counted
+  // (a start+end range blocks its slot, a start-only draft becomes a marker).
+  const freeHours = freeHoursSection({
+    db: store.db,
+    date,
+    getDraft: () => ({
+      start: labelToMinutes(startInput.value),
+      end: labelToMinutes(endInput.value),
+      label: titleInput.value.trim() || 'This task',
+    }),
+  });
+  bindFreeHours([titleInput, startInput, endInput], freeHours);
 
   const library = store.db.libraryTasks;
   let librarySelect = null;
@@ -56,6 +69,7 @@ export function openTaskEditor({ date, todo = null, onSaved } = {}) {
       preInput.value = String(task.preReminderMinutes ?? 10);
       if (task.details) commentInput.value = task.details;
       endInput.disabled = !startInput.value;
+      freeHours.update();
     });
   }
 
@@ -87,6 +101,7 @@ export function openTaskEditor({ date, todo = null, onSaved } = {}) {
       librarySelect ? field('From library', librarySelect) : null,
       field('Start time', startInput),
       field('End time', endInput),
+      freeHours.node,
       field('Remind me before (minutes)', preInput),
       field('Comment', commentInput),
       h('div', { class: 'helper small muted', text: 'Alarms and reminders ring on the Android app.' })),

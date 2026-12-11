@@ -3,6 +3,7 @@
 
 import { h, dialog, toast } from './dom.js';
 import { minutesToLabel, labelToMinutes } from './dates.js';
+import { bindFreeHours, freeHoursSection } from './free-hours-ui.js';
 import { subtasksOf } from './logic.js';
 import { clearDayOverride, setCommonSelection, setDayOverride, store } from './store.js';
 
@@ -22,6 +23,19 @@ export function openHobbyTimeDialog(hobby, date, { label = 'Time · today only' 
   const syncEndState = () => { endInput.disabled = !startInput.value; if (!startInput.value) endInput.value = ''; };
   startInput.addEventListener('input', syncEndState);
   syncEndState();
+  // v14: show the day's free hours; the hobby occurrence being edited is left
+  // out of the day list and passed as the draft (live, per input change).
+  const freeHours = freeHoursSection({
+    db: store.db,
+    date,
+    excludeHobbyId: hobby.id,
+    getDraft: () => ({
+      start: labelToMinutes(startInput.value),
+      end: labelToMinutes(endInput.value),
+      label: hobby.name,
+    }),
+  });
+  bindFreeHours([startInput, endInput], freeHours);
 
   dialog({
     title: label,
@@ -29,6 +43,7 @@ export function openHobbyTimeDialog(hobby, date, { label = 'Time · today only' 
       h('p', { class: 'small muted', style: { margin: '0 0 8px' }, text: 'Only for this day — your hobby’s own schedule stays unchanged.' }),
       h('div', { class: 'field' }, h('label', { text: 'Start time' }), startInput),
       h('div', { class: 'field' }, h('label', { text: 'End time (optional)' }), endInput),
+      freeHours.node,
       h('div', { class: 'field' }, h('label', { text: 'Remind me before (minutes)' }), preInput)),
     actions: [
       existing ? {

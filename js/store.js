@@ -11,8 +11,9 @@ import {
   DOMAINS, EMPTY_WIRE, emptyDb, mergeThreeWay, parseSnapshot, reindex,
   serializeHobbySnapshot, serializeManagementSnapshot,
   BACKUP_REASONS, backupHash, createBackupVersionId, domainRecordCount,
-  selectRetainedLocalBackups, snapshotBytes,
+  planLocalBackupDeletion, selectRetainedLocalBackups, snapshotBytes,
 } from './snapshot.js';
+import { attachmentsToWire } from './attachments.js';
 import { todayKey } from './dates.js';
 import { TYPES, clampHobbyWeight } from './logic.js';
 
@@ -178,6 +179,30 @@ export async function getLocalBackup(id) {
   } catch (err) {
     noteLocalBackupFailure(err);
     return null;
+  }
+}
+
+/**
+ * Delete several local (IndexedDB) backups of one domain. The newest record is
+ * always kept (contract, docs/FEATURES_V14.md §4); unknown ids are reported as
+ * skipped. Returns `{ deleted, skipped, latestId }`; never throws (IndexedDB
+ * unavailable -> everything skipped).
+ */
+export async function deleteLocalBackups(domain, ids) {
+  const requested = Array.isArray(ids) ? ids.filter((id) => typeof id === 'string' && id) : [];
+  if (typeof indexedDB === 'undefined' || !requested.length) {
+    return { deleted: [], skipped: requested, latestId: null };
+  }
+  try {
+    const uid = localBackupUid();
+    const visible = (await readAllLocalBackupRecords())
+      .filter((record) => localRecordVisible(record, domain, uid));
+    const plan = planLocalBackupDeletion(visible, requested);
+    if (plan.deleteIds.length) await deleteLocalBackupRecords(plan.deleteIds);
+    return { deleted: plan.deleteIds, skipped: plan.skippedIds, latestId: plan.latestId };
+  } catch (err) {
+    noteLocalBackupFailure(err);
+    return { deleted: [], skipped: requested, latestId: null };
   }
 }
 
@@ -1551,8 +1576,11 @@ export function createTicket(projectId, draft = {}) {
     if (!project || !title) return;
     const at = timestamp();
     const statusId = validStatusId(project, draft.statusId);
+    // v14: callers may pre-allocate the id (the attachments editor uploads the
+    // bytes before the ticket record is written).
+    const wantedId = Number(draft.id);
     const ticket = {
-      id: nextId(),
+      id: Number.isFinite(wantedId) && wantedId > 0 ? wantedId : nextId(),
       projectId: project.id,
       title,
       description: (draft.description || '').trim(),
@@ -1563,6 +1591,8 @@ export function createTicket(projectId, draft = {}) {
       noteRowId: null,
       priority: clampPriority(draft.priority),
       labelIds: sanitiseLabelIds(db, draft.labelIds),
+      // v14: metadata only (bytes live in Firestore att_* docs, never here).
+      attachments: attachmentsToWire(draft.attachments),
       createdAt: at,
       updatedAt: at,
     };
@@ -1601,6 +1631,14 @@ export function updateTicket(id, patch = {}) {
       const labelIds = sanitiseLabelIds(db, patch.labelIds);
       if (labelIds.join(',') !== (ticket.labelIds || []).join(',')) {
         ticket.labelIds = labelIds;
+        changed = true;
+      }
+    }
+    // v14: attachment metadata (bytes are uploaded/deleted by the editor).
+    if (patch.attachments != null) {
+      const attachments = attachmentsToWire(patch.attachments);
+      if (JSON.stringify(attachments) !== JSON.stringify(attachmentsToWire(ticket.attachments))) {
+        ticket.attachments = attachments;
         changed = true;
       }
     }
@@ -1818,6 +1856,8 @@ export function cloneTicketToProject(ticketId, targetProjectId, targetStatusId =
       noteRowId: null,
       priority: clampPriority(source.priority),
       labelIds: sanitiseLabelIds(db, source.labelIds),
+      // Attachments are not cloned: their bytes belong to the source ticket.
+      attachments: [],
       createdAt: at,
       updatedAt: at,
     };

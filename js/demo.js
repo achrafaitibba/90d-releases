@@ -2,6 +2,7 @@
 // in. Nothing here is written anywhere — demo mode is read/edit-local only.
 
 import { addDays, todayKey } from './dates.js';
+import { demoAttachmentMetadata } from './attachments.js';
 
 function dt(daysAgo, hour = 8, minute = 0) {
   const d = new Date();
@@ -218,7 +219,7 @@ function buildDemoSnapshot() {
   ];
 
   const tickets = [
-    { id: 9200, projectId: 9000, title: 'Add Projects board', description: 'Kanban with editable statuses.\n\n- columns per status\n- add/edit/move tickets\n- default status for new tickets', statusId: 9003, order: 0, done: false, noteRowId: 9300, priority: 3, labelIds: [9400], createdAt: dt(12).valueOf(), updatedAt: dt(1).valueOf() },
+    { id: 9200, projectId: 9000, title: 'Add Projects board', description: 'Kanban with editable statuses.\n\n- columns per status\n- add/edit/move tickets\n- default status for new tickets', statusId: 9003, order: 0, done: false, noteRowId: 9300, priority: 3, labelIds: [9400], attachments: demoAttachmentMetadata(), createdAt: dt(12).valueOf(), updatedAt: dt(1).valueOf() },
     { id: 9201, projectId: 9000, title: 'Notes ↔ tickets mirroring', description: 'Checklist rows become project tickets and stay linked both ways.\nChecking a row marks the ticket done; editing either side mirrors the title.', statusId: 9002, order: 0, done: false, noteRowId: 9301, priority: 3, labelIds: [9400, 9401], createdAt: dt(10).valueOf(), updatedAt: dt(2).valueOf() },
     { id: 9202, projectId: 9000, title: 'Security hardening', description: 'CSP + Firebase rules + API key restrictions.\nDone: meta CSP, firestore.rules, sha256 on releases.', statusId: 9004, order: 0, done: true, noteRowId: 9302, priority: 2, labelIds: [9402], createdAt: dt(30).valueOf(), updatedAt: dt(3).valueOf() },
     { id: 9203, projectId: 9000, title: 'Sync V2 transactions', description: 'Instant two-way sync', statusId: 9004, order: 1, done: true, noteRowId: 9303, priority: 2, labelIds: [9402], createdAt: dt(26).valueOf(), updatedAt: dt(4).valueOf() },
@@ -257,7 +258,7 @@ function buildDemoSnapshot() {
   ];
 
   return {
-    schemaVersion: 13,
+    schemaVersion: 14,
     updatedAt: Date.now() - 1000 * 60 * 7,
     isMain: true,
     challengeStart: start,

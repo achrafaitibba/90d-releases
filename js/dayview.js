@@ -62,7 +62,13 @@ export function dayLogsCard(db, key) {
           h('span', { class: `log-name ${line.done ? 'done' : 'not-done'}`, text: `${line.hobby.name}` }),
           line.detail ? h('span', { class: 'log-detail', text: line.detail }) : null,
           line.prefix ? h('span', { class: 'log-detail', text: line.prefix }) : null),
-        line.subDetail ? h('div', { class: 'log-sub', text: line.subDetail }) : null,
+        // v14 F: one element per subtask inside an LTR flex-wrap row, each name
+        // dir="auto" so Arabic names stay attached to their own ✓/✗ mark.
+        line.subtasks && line.subtasks.length
+          ? h('div', { class: 'log-subtasks', dir: 'ltr' }, line.subtasks.map((subtask) => h('span', { class: 'log-subtask' },
+            h('span', { class: `log-mark ${subtask.done ? 'ok' : 'no'}`, text: subtask.done ? '✓' : '✗' }),
+            h('span', { class: 'log-subtask-name', dir: 'auto', text: subtask.name }))))
+          : line.subDetail ? h('div', { class: 'log-sub', text: line.subDetail }) : null,
         line.comment ? h('div', { class: 'log-comment', text: `“${line.comment}”` }) : null,
       )))
       : h('div', { class: 'empty', text: 'Nothing logged this day.' }),

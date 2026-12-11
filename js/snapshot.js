@@ -6,6 +6,7 @@
 
 import { SNAPSHOT_SCHEMA } from './config.js';
 import { clampHobbyWeight } from './logic.js';
+import { attachmentsToWire, parseAttachments } from './attachments.js';
 
 const DAY_CSV = ['MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY', 'SUNDAY'];
 
@@ -318,6 +319,8 @@ export function parseSnapshot(data) {
     noteRowId: num(t.noteRowId, -1) >= 0 ? num(t.noteRowId) : null,
     priority: clampPriority(t.priority),
     labelIds: parseLabelIds(t.labelIds),
+    // v14: attachment metadata (bytes live outside the snapshot).
+    attachments: parseAttachments(t.attachments),
     ...managementTimestamps(t, now),
   })).filter((t) => t.id > 0);
   db.notes = (data?.notes || []).map((n) => ({
@@ -526,6 +529,8 @@ export function ticketToWire(t) {
     noteRowId: t.noteRowId == null ? -1 : t.noteRowId,
     priority: Number.isFinite(Number(t.priority)) ? Math.min(3, Math.max(0, Math.round(Number(t.priority)))) : 0,
     labelIds: labelIdsToWire(t.labelIds),
+    // v14: sorted/unique attachment metadata; bytes never enter the snapshot.
+    attachments: attachmentsToWire(t.attachments),
     createdAt: t.createdAt || 0,
     updatedAt: t.updatedAt || 0,
   };
@@ -1123,6 +1128,40 @@ export function planBackupWrite({
   };
 }
 
+// ------------------------------------------------------- backup deletion plan
+//
+// User-triggered deletion from Settings → Backups (docs/FEATURES_V14.md §4).
+// The newest backup of each domain is part of the contract and is never
+// deleted; the plan returns the docs to delete and the rewritten manifest so
+// the Firestore transaction in firebase.js only performs reads/writes.
+
+/**
+ * Plan deleting cloud backups by id. The latest entry is always kept, unknown
+ * ids are skipped, and the manifest is returned without the deleted entries
+ * (lastAt/lastHash stay: they describe the retained latest backup).
+ */
+export function planBackupDeletion(domainManifest, requestedIds) {
+  const manifest = normaliseDomainManifest(domainManifest);
+  const latestId = manifest.entries.length ? manifest.entries[0].id : null;
+  const known = new Set(manifest.entries.map((entry) => entry.id));
+  const deleteIds = [];
+  const skippedIds = [];
+  const seen = new Set();
+  for (const raw of Array.isArray(requestedIds) ? requestedIds : []) {
+    const id = typeof raw === 'string' ? raw : '';
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    if (id === latestId || !known.has(id)) skippedIds.push(id);
+    else deleteIds.push(id);
+  }
+  const removed = new Set(deleteIds);
+  const nextManifest = {
+    ...manifest,
+    entries: manifest.entries.filter((entry) => !removed.has(entry.id)),
+  };
+  return { latestId, deleteIds, skippedIds, nextManifest, changed: deleteIds.length > 0 };
+}
+
 // ------------------------------------------------------------------ guard
 
 export function collectionCount(snapshot, collection) {
@@ -1272,6 +1311,36 @@ export function selectRetainedLocalBackups(records, now = Date.now(), maxTotalBy
     kept: sorted.filter((record) => keep.has(record.id)),
     prunedIds: sorted.filter((record) => !keep.has(record.id)).map((record) => record.id),
   };
+}
+
+/**
+ * Plan deleting local (IndexedDB) backups by id. The newest record of the
+ * domain is always kept (contract: "never delete the newest record"); unknown
+ * ids are reported as skipped.
+ */
+export function planLocalBackupDeletion(records, requestedIds) {
+  const sorted = [];
+  const seenRecords = new Set();
+  for (const raw of Array.isArray(records) ? records : []) {
+    if (!raw || typeof raw.id !== 'string' || !raw.id || seenRecords.has(raw.id)) continue;
+    seenRecords.add(raw.id);
+    sorted.push(raw);
+  }
+  sorted.sort((a, b) => (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0)
+    || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  const latestId = sorted.length ? sorted[0].id : null;
+  const known = new Set(sorted.map((record) => record.id));
+  const deleteIds = [];
+  const skippedIds = [];
+  const seen = new Set();
+  for (const raw of Array.isArray(requestedIds) ? requestedIds : []) {
+    const id = typeof raw === 'string' ? raw : '';
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    if (id === latestId || !known.has(id)) skippedIds.push(id);
+    else deleteIds.push(id);
+  }
+  return { latestId, deleteIds, skippedIds, changed: deleteIds.length > 0 };
 }
 
 // ------------------------------------------------------ merge + backup plan

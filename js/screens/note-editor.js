@@ -8,9 +8,17 @@ import {
   setNotePinned, store, toggleNoteRow, updateNote, updateNoteRow,
 } from '../store.js';
 import { openMoveNoteDialog, openNoteRowEditor } from '../project-dialogs.js';
+import { deleteAttachmentDocs } from '../firebase.js';
+import { inlineTicketAttachments } from '../ticket-attachment-view.js';
 import { goBack, navigate } from '../router.js';
 
 function detailsArea(rowData) {
+  const linkedTicket = rowData.ticketId
+    ? store.db.tickets.find((ticket) => ticket.id === rowData.ticketId)
+    : null;
+  // v14 A: a linked ticket's attachments render in the row details, lazily on
+  // expand (same compact view as the board card).
+  const attachments = inlineTicketAttachments(linkedTicket);
   const textarea = h('textarea', {
     class: 'note-details-input',
     rows: '3',
@@ -23,20 +31,21 @@ function detailsArea(rowData) {
     if (textarea.value !== (rowData.details || '')) updateNoteRow(rowData.id, { details: textarea.value });
   };
   textarea.addEventListener('blur', commit);
-  const area = h('div', { class: 'note-details' }, textarea);
+  const area = h('div', { class: 'note-details' }, textarea, attachments.node);
   area.hidden = true; // details are always hidden until the Details affordance is clicked
   const toggle = (btn) => {
     const showing = !area.hidden;
     if (showing && textarea.value !== (rowData.details || '')) commit();
     area.hidden = showing;
     if (!showing) {
+      attachments.load();
       setTimeout(() => textarea.focus(), 30);
       btn.classList.add('active');
     } else {
       btn.classList.remove('active');
     }
   };
-  return { area, toggle };
+  return { area, toggle, attachmentCount: attachments.count };
 }
 
 function row(rowData) {
@@ -62,8 +71,8 @@ function row(rowData) {
     if (e.key === 'Enter') { e.preventDefault(); text.blur(); }
   });
 
-  const { area, toggle } = detailsArea(rowData);
-  const hasDetails = Boolean((rowData.details || '').trim());
+  const { area, toggle, attachmentCount } = detailsArea(rowData);
+  const hasDetails = Boolean((rowData.details || '').trim()) || attachmentCount > 0;
   const detailsBtn = h('button', {
     class: `plan-edit details-toggle ${hasDetails ? 'has-details' : ''}`,
     style: { color: hasDetails ? 'var(--primary-strong)' : 'var(--text-3)' },
@@ -110,7 +119,15 @@ function row(rowData) {
             {
               label: 'Delete',
               kind: 'danger',
-              onClick: () => { deleteNoteRow(rowData.id); },
+              onClick: () => {
+                // v14: deleting a mirrored row also deletes its ticket; clean up
+                // the ticket's attachment documents best-effort.
+                const linked = rowData.ticketId
+                  ? store.db.tickets.find((t) => t.id === rowData.ticketId)
+                  : null;
+                deleteNoteRow(rowData.id);
+                if (linked) deleteAttachmentDocs(store.user?.uid, linked.attachments || []).catch(() => {});
+              },
             },
           ],
         }),

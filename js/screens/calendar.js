@@ -5,7 +5,7 @@ import { icon } from '../icons.js';
 import { monthCells, monthTitle, todayKey, parseKey, fullDateLabel, DAY_NAMES_SHORT } from '../dates.js';
 import { header } from '../components.js';
 import { dayDetail } from '../dayview.js';
-import { achievementStats, reviewFor } from '../logic.js';
+import { achievementStats, isDayComplete, reviewFor } from '../logic.js';
 import { store } from '../store.js';
 
 const state = {
@@ -87,8 +87,10 @@ function calendarCard(db) {
     if (!key) return h('div', { class: 'cal-empty' });
     const review = reviewFor(db, key);
     const selected = key === state.selected;
+    // v14 E: glow exactly-100% days (importance-weighted, at least one item).
+    const complete = isDayComplete(db, key);
     return h('button', {
-      class: `cal-cell ${selected ? 'selected' : ''} ${key === today ? 'today' : ''}`,
+      class: `cal-cell ${selected ? 'selected' : ''} ${key === today ? 'today' : ''} ${complete ? 'complete' : ''}`,
       'aria-label': fullDateLabel(key),
       onclick: () => { state.selected = key; requestRender(); },
     },
