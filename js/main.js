@@ -11,7 +11,7 @@ import buildDemoSnapshot from './demo.js';
 import { seedDemoAttachments } from './attachments.js';
 import {
   initFirebase, watch, mergeWriteHobbies, mergeWriteManagement, readHobbies, readManagement,
-  completeRedirectSignIn, signOutUser, friendlyAuthError, listAttachmentDocs,
+  completeRedirectSignIn, signOutUser, friendlyAuthError, listAttachmentDocs, currentAuthUid,
 } from './firebase.js';
 import { loadingScreen, signInScreen, errorScreen } from './screens/signin.js';
 import { todayScreen } from './screens/today.js';
@@ -102,12 +102,38 @@ function applyRemote(data) {
   store.setRemote(data);
 }
 
+// Cross-tab auth isolation: signing out or switching accounts in one browser
+// tab must never let another tab keep editing and publishing the previous
+// account's data. Every auth transition broadcasts a marker; other tabs with a
+// different signed-in account discard their pending local state and reload.
+const AUTH_STORAGE_KEY = '90d:auth-changed';
+
+function broadcastAuthChange(uid) {
+  try {
+    localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify({ uid: uid || null, at: Date.now() }));
+  } catch { /* private mode / storage unavailable: the per-tab guards still apply */ }
+}
+
+function watchCrossTabAuth() {
+  window.addEventListener('storage', (event) => {
+    if (event.key !== AUTH_STORAGE_KEY) return;
+    let nextUid = null;
+    try { nextUid = JSON.parse(event.newValue || '{}').uid || null; } catch { nextUid = null; }
+    if (nextUid === (store.user?.uid || null)) return;
+    // Never publish the previous account's edits: drop them and reload clean.
+    resetLocalState();
+    store.user = null;
+    location.reload();
+  });
+}
+
 function startLive() {
   store.mode = 'live';
   store.remoteState = 'loading';
   store.emit();
 
   initFirebase();
+  watchCrossTabAuth();
 
   store.onSignOut = async () => {
     try {
@@ -118,13 +144,19 @@ function startLive() {
     }
   };
   store.onPublishHobbies = async (base, local) => {
-    const uid = store.user?.uid;
+    const uid = currentAuthUid();
     if (!uid) throw new Error('Not signed in');
+    if (uid !== store.dataUid || uid !== store.user?.uid) {
+      throw new Error('Your account changed in another tab — reload the page before saving.');
+    }
     return mergeWriteHobbies(uid, base, local);
   };
   store.onPublishManagement = async (base, local) => {
-    const uid = store.user?.uid;
+    const uid = currentAuthUid();
     if (!uid) throw new Error('Not signed in');
+    if (uid !== store.dataUid || uid !== store.user?.uid) {
+      throw new Error('Your account changed in another tab — reload the page before saving.');
+    }
     return mergeWriteManagement(uid, base, local);
   };
   store.refreshHobbies = async () => {
@@ -177,13 +209,17 @@ function startLive() {
   watch({
     onUser(user) {
       if (user) {
-        const changedAccount = store.user?.uid !== user.uid;
+        // A different account means the in-memory data belongs to someone else:
+        // discard it before listening to the new account's snapshots.
+        const changedAccount = store.dataUid !== user.uid;
         if (changedAccount) {
           resetLocalState();
           hobbyFirst = undefined;
           managementFirst = undefined;
           migrated = false;
         }
+        const previousUid = store.user?.uid || null;
+        store.dataUid = user.uid;
         store.setUser({
           uid: user.uid,
           displayName: user.displayName,
@@ -193,21 +229,23 @@ function startLive() {
         store.mode = 'live';
         store.remoteState = 'loading';
         store.emit();
+        if (previousUid !== user.uid) broadcastAuthChange(user.uid);
       } else {
         resetLocalState();
         store.user = null;
         store.mode = 'auth';
         store.emit();
+        broadcastAuthChange(null);
       }
     },
-    onHobbySnapshot(data) {
-      if (!store.user) return;
+    onHobbySnapshot(data, uid) {
+      if (!store.user || uid !== store.user.uid || store.dataUid !== uid) return;
       hobbyFirst = data;
       store.setRemote(DOMAINS.HOBBY, data);
       maybeMigrate();
     },
-    onManagementSnapshot(data) {
-      if (!store.user) return;
+    onManagementSnapshot(data, uid) {
+      if (!store.user || uid !== store.user.uid || store.dataUid !== uid) return;
       managementFirst = data;
       store.setRemote(DOMAINS.MANAGEMENT, data);
       maybeMigrate();
@@ -233,6 +271,7 @@ function startLive() {
 let attachmentRepairTried = false;
 async function maybeRepairAttachments() {
   if (attachmentRepairTried || store.mode !== 'live' || !store.user) return;
+  if (store.dataUid !== store.user.uid) return; // account changed: never touch the new account's data
   attachmentRepairTried = true;
   try {
     const records = await listAttachmentDocs(store.user.uid);

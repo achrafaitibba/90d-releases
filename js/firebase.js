@@ -124,6 +124,15 @@ export async function signOutUser() {
   await signOut(auth);
 }
 
+/**
+ * V14.4: the **actual** signed-in uid at publish time. The store's cached
+ * `store.user` can lag behind a sign-out/sign-in that happened in another tab;
+ * no write may ever go out for a uid different from the data being written.
+ */
+export function currentAuthUid() {
+  return auth?.currentUser?.uid || null;
+}
+
 export function watch({ onUser, onHobbySnapshot, onManagementSnapshot, onError }) {
   onAuthStateChanged(auth, (user) => {
     if (unsubMain) { unsubMain(); unsubMain = null; }
@@ -137,12 +146,12 @@ export function watch({ onUser, onHobbySnapshot, onManagementSnapshot, onError }
     };
     unsubMain = onSnapshot(
       doc(firestore, 'users', user.uid, 'sync', 'main'),
-      (snap) => onHobbySnapshot(snap.exists() ? (snap.data() || null) : null),
+      (snap) => onHobbySnapshot(snap.exists() ? (snap.data() || null) : null, user.uid),
       handleError,
     );
     unsubManagement = onSnapshot(
       doc(firestore, 'users', user.uid, 'sync', 'management'),
-      (snap) => onManagementSnapshot(snap.exists() ? (snap.data() || null) : null),
+      (snap) => onManagementSnapshot(snap.exists() ? (snap.data() || null) : null, user.uid),
       handleError,
     );
   });
