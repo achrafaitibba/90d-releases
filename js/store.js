@@ -869,7 +869,14 @@ function normaliseTargetDraft(draft = {}) {
 
 /** Create a target; returns its id or -1 when the draft is invalid. */
 export function createTarget(draft = {}) {
-  const clean = normaliseTargetDraft(draft);
+  // V13 fix: a new target starts with its current value equal to the starting
+  // value, so the progress bar starts at 0% (the goal is an absolute value such
+  // as 80 kg, never 0) instead of the target being instantly "done" at 0%.
+  const withStartValue = {
+    ...draft,
+    value: draft.value == null || draft.value === '' ? draft.baseline : draft.value,
+  };
+  const clean = normaliseTargetDraft(withStartValue);
   if (!clean) return -1;
   let createdId = -1;
   mutate((db) => {

@@ -4,7 +4,7 @@
 import { dialog, h, requestRender, toast } from '../dom.js';
 import { icon } from '../icons.js';
 import {
-  TYPES, TYPE_LABELS, scheduleLine, subtasksOf, targetProgress, targetValueText,
+  TYPES, TYPE_LABELS, scheduleLine, subtasksOf, targetNumberText, targetProgress, targetValueText,
 } from '../logic.js';
 import { emojiTile, header, typeBadge } from '../components.js';
 import {
@@ -137,7 +137,10 @@ function targetRow(target) {
       h('div', { class: 'target-title-line' },
         h('span', { class: 'target-name', text: target.name }),
         progress.done ? h('span', { class: 'badge badge-primary target-done-badge', text: '✓ done' }) : null,
-        h('span', { class: 'target-direction small muted', text: target.direction === 'DOWN' ? 'lower is better' : 'higher is better' })),
+        h('span', {
+          class: 'target-direction small muted',
+          text: `${target.direction === 'DOWN' ? 'lower is better' : 'higher is better'} · start ${targetNumberText(target.baseline)}${target.unit ? ` ${target.unit}` : ''}`,
+        })),
       h('div', {
         class: 'target-bar',
         role: 'progressbar',
@@ -206,7 +209,9 @@ function openTargetEditor({ target = null } = {}) {
       target: targetInput.value,
       baseline: baselineInput.value,
     };
-    const ok = isEdit ? updateTarget(target.id, payload) : createTarget({ ...payload, value: 0 }) > 0;
+    // A new target starts at its starting value (store default), so the bar
+    // starts at 0% and it is not instantly marked done.
+    const ok = isEdit ? updateTarget(target.id, payload) : createTarget(payload) > 0;
     if (!ok) {
       toast('Check the target: name, direction and numeric values are required', 'error');
       return false;
@@ -226,7 +231,7 @@ function openTargetEditor({ target = null } = {}) {
       h('div', { class: 'row', style: { gap: '10px' } },
         h('div', { class: 'field', style: { flex: '1 1 0' } }, h('label', { text: 'Goal' }), targetInput),
         h('div', { class: 'field', style: { flex: '1 1 0' } }, h('label', { text: 'Starting value' }), baselineInput)),
-      h('div', { class: 'small muted', text: 'The starting value is the baseline progress is measured from (and what Reset returns to). Use Update to set the current value.' })),
+      h('div', { class: 'small muted', text: 'A new target starts with its current value equal to the starting value, so the bar begins at 0% (the target is an absolute number such as 80 kg, not 0). The starting value is also what Reset returns to; use Update to change the current value as you progress.' })),
     actions: [
       { label: 'Cancel', kind: 'ghost' },
       { label: isEdit ? 'Save' : 'Add target', kind: 'primary', onClick: save },

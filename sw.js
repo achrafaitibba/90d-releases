@@ -1,8 +1,8 @@
 // Minimal service worker: cache the app shell so the web view opens fast and
 // survives a flaky connection. Data always comes from Firestore.
 
-// 1c6c194 is stamped with the deploy commit so clients pick up new assets.
-const VERSION = '90d-web-1c6c194';
+// fd491e0 is stamped with the deploy commit so clients pick up new assets.
+const VERSION = '90d-web-fd491e0';
 const SHELL = [
   './',
   './index.html',

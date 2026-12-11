@@ -14,9 +14,13 @@ const num = (v, fallback = 0) => {
   return Number.isFinite(n) ? n : fallback;
 };
 
+// A minute-of-day is only valid in 0..1439. Android's JSON export writes `null`
+// for "no time", the wire uses -1; both mean no time (a raw `null` used to be
+// coerced to 0, i.e. midnight). Legacy -1/out-of-range values are also ignored.
 const nullableMinutes = (v) => {
-  const n = num(v, -1);
-  return n >= 0 ? n : null;
+  if (v == null || v === '') return null;
+  const n = Number(v);
+  return Number.isFinite(n) && n >= 0 && n < 1440 ? n : null;
 };
 
 // ------------------------------------------------------------------- database

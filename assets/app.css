@@ -787,7 +787,14 @@ a { color: var(--primary); text-decoration: none; }
 .dialog-title { font-size: 16px; font-weight: 700; margin: 0; }
 .dialog-close { width: 32px; height: 32px; border-radius: 9px; border-color: transparent; background: transparent; }
 .dialog-body { padding: 6px 18px 4px; overflow-y: auto; font-size: 14px; color: var(--text-2); }
-.dialog-actions { display: flex; justify-content: flex-end; gap: 8px; padding: 14px 18px 18px; }
+.dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; padding: 14px 18px 18px; }
+/* Dialog buttons must never overflow the card (e.g. the cancel-task dialog with
+   Keep task / Cancel task / Cancel and move to Library on a phone width). */
+.dialog-actions .btn { white-space: normal; text-align: center; max-width: 100%; }
+@media (max-width: 560px) {
+  .dialog-actions-many { flex-direction: column; align-items: stretch; }
+  .dialog-actions-many .btn { width: 100%; }
+}
 
 .field { display: flex; flex-direction: column; gap: 6px; margin: 10px 0; }
 .field label { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-2); }

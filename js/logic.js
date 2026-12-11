@@ -676,9 +676,11 @@ export function targetProgress(target) {
   const value = Number(target?.value) || 0;
   const baseline = Number(target?.baseline) || 0;
   const done = direction === 'UP' ? value >= goal : value <= goal;
-  const denom = direction === 'UP' ? goal - baseline : baseline - goal;
-  const num = direction === 'UP' ? value - baseline : baseline - value;
-  const ratio = denom > 0 ? num / denom : (done ? 1 : 0);
+  // The bar measures only the distance travelled from the starting value to the
+  // goal (0% while current == start, 100% when the goal is reached), for both
+  // directions. The goal itself is the user's absolute value (e.g. 80 kg), not 0.
+  const span = goal - baseline;
+  const ratio = span !== 0 ? (value - baseline) / span : (done ? 1 : 0);
   const clamped = Math.min(1, Math.max(0, ratio));
   const pct = Math.round(clamped * 1000) / 10;
   return { direction, target: goal, value, baseline, done, ratio: clamped, pct };

@@ -70,7 +70,7 @@ export function dialog({ title, body, actions = [], onClose, wide = false, class
       ),
       h('div', { class: 'dialog-body' }, body),
       actions.length
-        ? h('div', { class: 'dialog-actions' }, actions.map((a) => h('button', {
+        ? h('div', { class: `dialog-actions${actions.length >= 3 ? ' dialog-actions-many' : ''}` }, actions.map((a) => h('button', {
           class: `btn ${a.kind === 'primary' ? 'btn-primary' : a.kind === 'danger' ? 'btn-danger' : 'btn-ghost'}`,
           onclick: async () => {
             if (a.onClick) {
