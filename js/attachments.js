@@ -234,6 +234,11 @@ export function demoAttachmentCount() {
   return memoryAttachments.size;
 }
 
+/** All in-memory attachment documents (demo mode self-heal listing). */
+export function demoListAttachments() {
+  return [...memoryAttachments.values()].map((doc) => ({ ...doc }));
+}
+
 // Tiny seeded demo attachments (a 64×64 green PNG + a small text file). The
 // ids are stable so demo snapshots can reference them from demo.js.
 const DEMO_IMAGE_BASE64 = 'iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAp0lEQVR42u3XsQ3DMBADQE6RoTxYFknr3byCE6QwEBiOShE+QOUXZCHpL89t/Z7Haxk5s82nOv17MtXpPwWq048WmPmepDr9/wLzv1GpTn9VoOV/SHX68wJdf3Oq0/8WaNyLUp3+KNC7k6Y6/bFO8wAP8AAP8AAP8AAP8AAP8AAP8AAP8AAP8AAP8AAP8AAP8AAP8AAP8AAP8AAP8AAP8AAP8MANPLAD+leLHnddrToAAAAASUVORK5CYII=';

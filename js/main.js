@@ -11,7 +11,7 @@ import buildDemoSnapshot from './demo.js';
 import { seedDemoAttachments } from './attachments.js';
 import {
   initFirebase, watch, mergeWriteHobbies, mergeWriteManagement, readHobbies, readManagement,
-  completeRedirectSignIn, signOutUser, friendlyAuthError,
+  completeRedirectSignIn, signOutUser, friendlyAuthError, listAttachmentDocs,
 } from './firebase.js';
 import { loadingScreen, signInScreen, errorScreen } from './screens/signin.js';
 import { todayScreen } from './screens/today.js';
@@ -211,6 +211,7 @@ function startLive() {
       managementFirst = data;
       store.setRemote(DOMAINS.MANAGEMENT, data);
       maybeMigrate();
+      maybeRepairAttachments();
     },
     onError(message) {
       store.remoteError = message;
@@ -224,6 +225,25 @@ function startLive() {
     authError = friendlyAuthError(err);
     store.emit();
   });
+}
+
+// V14.1 self-heal: one repair pass per live session. Ticket metadata can be
+// stripped by an older client that does not know the `attachments` field; the
+// attachment documents still exist, so re-attach them and publish the fix.
+let attachmentRepairTried = false;
+async function maybeRepairAttachments() {
+  if (attachmentRepairTried || store.mode !== 'live' || !store.user) return;
+  attachmentRepairTried = true;
+  try {
+    const records = await listAttachmentDocs(store.user.uid);
+    if (!records.length) return;
+    const repaired = store.repairAttachmentsFromRecords(records);
+    if (repaired > 0) {
+      console.info(`90d: re-attached attachment metadata to ${repaired} ticket(s)`);
+    }
+  } catch (err) {
+    console.warn(`90d: attachment repair skipped: ${err?.message || err}`);
+  }
 }
 
 function boot() {

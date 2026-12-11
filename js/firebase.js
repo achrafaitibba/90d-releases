@@ -28,7 +28,7 @@ import {
   getRedirectResult, signOut, setPersistence, browserLocalPersistence,
 } from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-auth.js';
 import {
-  getFirestore, doc, onSnapshot, getDoc, setDoc, deleteDoc, runTransaction, writeBatch,
+  getFirestore, doc, onSnapshot, getDoc, getDocs, collection, setDoc, deleteDoc, runTransaction, writeBatch,
 } from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-firestore.js';
 
 import { DEMO, firebaseConfig, SNAPSHOT_SCHEMA } from './config.js';
@@ -40,7 +40,7 @@ import {
   validateBackupForRestore, withDomainManifest,
 } from './snapshot.js';
 import {
-  base64Clean, demoDeleteAttachment, demoFetchAttachment, demoUploadAttachment,
+  base64Clean, demoDeleteAttachment, demoFetchAttachment, demoListAttachments, demoUploadAttachment,
   safeAttachmentName, safeMime,
 } from './attachments.js';
 
@@ -649,6 +649,32 @@ export async function fetchAttachment(uid, id) {
   if (useMemoryAttachments()) return demoFetchAttachment(uid, attachmentId);
   const snap = await getDoc(attachmentDocRef(uid, attachmentId));
   return snap.exists() ? (snap.data() || null) : null;
+}
+
+/**
+ * V14.1 self-heal: list this account's attachment documents (metadata only).
+ * The `/sync/{docId}` rules already allow the owner read access, so a one-shot
+ * collection read finds every `att_*` document of the account.
+ */
+export async function listAttachmentDocs(uid) {
+  if (useMemoryAttachments()) return demoListAttachments();
+  const snapshot = await getDocs(collection(firestore, 'users', uid, 'sync'));
+  const out = [];
+  snapshot.forEach((docSnap) => {
+    const data = docSnap.data() || {};
+    const id = Number(data.id);
+    const ticketId = Number(data.ticketId);
+    if (!(id > 0) || !(ticketId > 0) || typeof data.data !== 'string') return;
+    out.push({
+      id,
+      ticketId,
+      name: safeAttachmentName(data.name),
+      mime: safeMime(data.mime),
+      size: Math.max(0, Math.floor(Number(data.size) || 0)),
+      kind: data.kind === 'IMAGE' ? 'IMAGE' : 'FILE',
+    });
+  });
+  return out;
 }
 
 /** Delete one attachment document (idempotent; missing docs are fine). */

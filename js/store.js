@@ -12,6 +12,7 @@ import {
   serializeHobbySnapshot, serializeManagementSnapshot,
   BACKUP_REASONS, backupHash, createBackupVersionId, domainRecordCount,
   planLocalBackupDeletion, selectRetainedLocalBackups, snapshotBytes,
+  inheritTicketAttachments,
 } from './snapshot.js';
 import { attachmentsToWire } from './attachments.js';
 import { todayKey } from './dates.js';
@@ -394,7 +395,10 @@ export const store = {
       store.emit();
       return;
     }
-    const remote = { ...EMPTY_WIRE, ...remoteData };
+    let remote = { ...EMPTY_WIRE, ...remoteData };
+    // V14.1: a pre-v14 remote writer omits the ticket `attachments` field; keep
+    // the lists this device already knows instead of dropping them.
+    if (domain === DOMAINS.MANAGEMENT) remote = inheritTicketAttachments(remote, store.localSnapshot(DOMAINS.MANAGEMENT));
     state.remoteState = 'ready';
     state.lastRemoteAt = Date.now();
     if (domain === DOMAINS.HOBBY) store.remoteState = 'ready';
@@ -481,6 +485,47 @@ export const store = {
     }
     store.emit();
     if (state.dirty) schedulePublish(domain);
+  },
+
+  /**
+   * V14.1 self-heal: re-attach attachment metadata from Firestore `att_*`
+   * documents to tickets whose metadata was lost (e.g. overwritten by an older
+   * client). Repaired tickets get a fresh `updatedAt` so the next publish wins
+   * and repairs the cloud copy for every device.
+   * Returns the number of tickets repaired.
+   */
+  repairAttachmentsFromRecords(records) {
+    const byTicket = new Map();
+    for (const record of Array.isArray(records) ? records : []) {
+      const ticketId = Number(record?.ticketId);
+      const id = Number(record?.id);
+      if (!(ticketId > 0) || !(id > 0)) continue;
+      if (!byTicket.has(ticketId)) byTicket.set(ticketId, []);
+      byTicket.get(ticketId).push({
+        id,
+        name: record.name || 'attachment',
+        mime: record.mime || 'application/octet-stream',
+        size: Math.max(0, Number(record.size) || 0),
+        kind: record.kind === 'IMAGE' ? 'IMAGE' : 'FILE',
+      });
+    }
+    let repaired = 0;
+    if (byTicket.size) {
+      mutateManagement((db) => {
+        const at = timestamp();
+        for (const ticket of db.tickets) {
+          const candidates = byTicket.get(ticket.id);
+          if (!candidates || !candidates.length) continue;
+          const known = new Set((ticket.attachments || []).map((a) => Number(a.id)));
+          const missing = candidates.filter((a) => !known.has(a.id));
+          if (!missing.length) continue;
+          ticket.attachments = attachmentsToWire([...(ticket.attachments || []), ...missing]);
+          ticket.updatedAt = at;
+          repaired += 1;
+        }
+      });
+    }
+    return repaired;
   },
 
   markDirty(domain = DOMAINS.HOBBY) {

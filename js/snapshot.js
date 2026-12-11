@@ -731,7 +731,33 @@ function COLLECTIONS_KEY_FOR() {
   throw new Error('unused');
 }
 
-function mergeRecords(base, local, remote, preferLocal, timestampOf) {
+/**
+ * V14.1: attachments are files, not text — losing them to a last-write-wins
+ * conflict is destructive. When BOTH sides changed a ticket, keep the union of
+ * both attachment lists instead of only the winning record's list. (A genuine
+ * simultaneous removal is rare; a retry deletes it again.)
+ */
+function attachmentUnion(records) {
+  const byId = new Map();
+  for (const record of records) {
+    if (!record || !Array.isArray(record.attachments)) continue;
+    for (const attachment of record.attachments) {
+      const id = Number(attachment?.id);
+      if (!(id > 0) || byId.has(id)) continue;
+      byId.set(id, attachment);
+    }
+  }
+  return [...byId.entries()].sort((a, b) => a[0] - b[0]).map(([, a]) => a);
+}
+
+function withAttachmentUnion(winner, ...records) {
+  if (!winner || typeof winner !== 'object') return winner;
+  const union = attachmentUnion(records);
+  if (!union.length) return winner;
+  return { ...winner, attachments: union };
+}
+
+function mergeRecords(base, local, remote, preferLocal, timestampOf, mergeAttachments = false) {
   const keys = new Set([...base.keys(), ...local.keys(), ...remote.keys()]);
   const out = [];
   for (const key of keys) {
@@ -755,14 +781,67 @@ function mergeRecords(base, local, remote, preferLocal, timestampOf) {
       const lt = timestampOf(l);
       const rt = timestampOf(r);
       if (lt !== rt) {
-        out.push(lt > rt ? l : r);
+        const pick = lt > rt ? l : r;
+        out.push(mergeAttachments && l !== undefined && r !== undefined
+          ? withAttachmentUnion(pick, l, r)
+          : pick);
         continue;
       }
     }
     const winner = preferLocal ? l : r;
-    if (winner !== undefined) out.push(winner);
+    if (winner !== undefined) {
+      out.push(mergeAttachments && l !== undefined && r !== undefined
+        ? withAttachmentUnion(winner, l, r)
+        : winner);
+    }
   }
   return out;
+}
+
+/**
+ * V14.1: a pre-v14 client writes ticket records **without** the `attachments`
+ * key. Treat a missing key as "unknown" and inherit the known list from the
+ * other side (or the base) so a legacy/stale writer can never silently erase
+ * attachments. An explicit empty array is still respected (a removal).
+ */
+function hasAttachmentField(record) {
+  return Boolean(record && typeof record === 'object' && Object.prototype.hasOwnProperty.call(record, 'attachments'));
+}
+
+function carryAttachments(localMap, remoteMap, baseMap) {
+  const keys = new Set([...baseMap.keys(), ...localMap.keys(), ...remoteMap.keys()]);
+  for (const key of keys) {
+    const b = baseMap.get(key);
+    const l = localMap.get(key);
+    const r = remoteMap.get(key);
+    const lHas = hasAttachmentField(l);
+    const rHas = hasAttachmentField(r);
+    const bHas = hasAttachmentField(b);
+    if (!lHas && rHas) localMap.set(key, { ...l, attachments: r.attachments });
+    if (!rHas && lHas) remoteMap.set(key, { ...r, attachments: l.attachments });
+    if (!lHas && !rHas && bHas) {
+      if (l !== undefined) localMap.set(key, { ...l, attachments: b.attachments });
+      if (r !== undefined) remoteMap.set(key, { ...r, attachments: b.attachments });
+    }
+  }
+}
+
+/**
+ * Non-mutating convenience used when adopting a remote snapshot: copy known
+ * attachment lists from [localWire] into remote tickets that lack the field.
+ */
+export function inheritTicketAttachments(remoteWire, localWire) {
+  if (!remoteWire || !Array.isArray(remoteWire.tickets)) return remoteWire;
+  const localById = new Map((localWire?.tickets || []).map((t) => [String(t.id), t]));
+  let changed = false;
+  const tickets = remoteWire.tickets.map((ticket) => {
+    if (!ticket || hasAttachmentField(ticket)) return ticket;
+    const local = localById.get(String(ticket.id));
+    if (!local || !Array.isArray(local.attachments)) return ticket;
+    changed = true;
+    return { ...ticket, attachments: local.attachments };
+  });
+  return changed ? { ...remoteWire, tickets } : remoteWire;
 }
 
 /**
@@ -825,12 +904,19 @@ export function mergeThreeWay(baseWire, localWire, remoteWire, preferLocal, doma
 
   for (const collection of COLLECTIONS) {
     if (domain !== 'all' && domainOfCollection(collection.name) !== domain) continue;
+    const baseMap = mapFor(collection, base[collection.name]);
+    const localMap = mapFor(collection, local[collection.name]);
+    const remoteMap = mapFor(collection, remote[collection.name]);
+    // V14.1: legacy ticket records (pre-v14 writers) have no `attachments` key.
+    // Carry the known list across so a stale client cannot erase attachments.
+    if (collection.name === 'tickets') carryAttachments(localMap, remoteMap, baseMap);
     const merged = mergeRecords(
-      mapFor(collection, base[collection.name]),
-      mapFor(collection, local[collection.name]),
-      mapFor(collection, remote[collection.name]),
+      baseMap,
+      localMap,
+      remoteMap,
       preferLocal,
       collection.ts,
+      collection.name === 'tickets',
     );
     if (collection.name === 'hobbies') {
       merged.sort((a, b) => (Number(a.sortOrder) || 0) - (Number(b.sortOrder) || 0) || (Number(a.id) || 0) - (Number(b.id) || 0));
