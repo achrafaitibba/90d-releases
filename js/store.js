@@ -528,6 +528,57 @@ export const store = {
     return repaired;
   },
 
+  /**
+   * V14.3 recovery: re-add labels (and their ticket links) from a management
+   * backup snapshot. Only ADDS what is missing: existing labels are never
+   * renamed, recoloured or deleted, and tickets are only linked to restored
+   * label ids. Returns {labels, ticketLinks} counts.
+   */
+  restoreLabelsFromSnapshot(backup) {
+    const backupLabels = Array.isArray(backup?.labels) ? backup.labels : [];
+    const backupTickets = new Map((Array.isArray(backup?.tickets) ? backup.tickets : [])
+      .map((ticket) => [Number(ticket.id), ticket]));
+    const at = timestamp();
+    const labelsToAdd = [];
+    const byId = new Set(store.db.labels.map((label) => Number(label.id)));
+    const byName = new Set(store.db.labels.map((label) => String(label.name || '').trim().toLowerCase()));
+    for (const raw of backupLabels) {
+      const id = Number(raw?.id);
+      const name = String(raw?.name || '').trim();
+      if (!(id > 0) || !name) continue;
+      const key = name.toLowerCase();
+      if (byId.has(id) || byName.has(key)) continue;
+      labelsToAdd.push({
+        id,
+        name,
+        colorHex: /^#[0-9a-f]{6}$/i.test(String(raw?.color || '')) ? raw.color : '#2563EB',
+        createdAt: Number(raw?.createdAt) || at,
+        updatedAt: at,
+      });
+      byId.add(id);
+      byName.add(key);
+    }
+    const known = new Set([...byId]);
+    const linksToAdd = [];
+    for (const ticket of store.db.tickets) {
+      const from = backupTickets.get(Number(ticket.id));
+      if (!from) continue;
+      const current = new Set((ticket.labelIds || []).map(Number));
+      const wanted = (Array.isArray(from.labelIds) ? from.labelIds : [])
+        .map(Number).filter((id) => known.has(id) && !current.has(id));
+      if (wanted.length) linksToAdd.push({ ticket, wanted });
+    }
+    if (!labelsToAdd.length && !linksToAdd.length) return { labels: 0, ticketLinks: 0 };
+    mutateManagement((db) => {
+      db.labels.push(...labelsToAdd);
+      for (const { ticket, wanted } of linksToAdd) {
+        ticket.labelIds = [...new Set([...(ticket.labelIds || []), ...wanted])].sort((a, b) => a - b);
+        ticket.updatedAt = at;
+      }
+    });
+    return { labels: labelsToAdd.length, ticketLinks: linksToAdd.length };
+  },
+
   markDirty(domain = DOMAINS.HOBBY) {
     const state = store.domains[domain];
     state.dirty = true;

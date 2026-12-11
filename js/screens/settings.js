@@ -501,6 +501,37 @@ function confirmDeleteSelected(domain, kind) {
   });
 }
 
+function confirmRestoreLabels(entry) {
+  dialog({
+    title: 'Restore labels from this backup?',
+    body: h('div', null,
+      h('p', { style: { margin: '0 0 8px' }, text: 'Adds the labels and ticket label links that are missing in the current data. Existing labels are never renamed, recoloured or deleted, and ticket contents are not reverted.' }),
+      h('p', { class: 'small muted', style: { margin: 0 }, text: `Backup from ${backupWhen(entry.createdAt)}.` })),
+    actions: [
+      { label: 'Cancel', kind: 'ghost' },
+      {
+        label: 'Restore labels',
+        kind: 'primary',
+        onClick: async () => {
+          try {
+            const backup = await getBackup(backupUid(), DOMAINS.MANAGEMENT, entry.id);
+            if (!backup) {
+              toast('That backup is no longer available', 'error');
+              return;
+            }
+            const result = store.restoreLabelsFromSnapshot(backup);
+            toast(result.labels || result.ticketLinks
+              ? `Restored ${result.labels} label${result.labels === 1 ? '' : 's'} and ${result.ticketLinks} ticket link${result.ticketLinks === 1 ? '' : 's'}`
+              : 'Nothing to restore — the backup labels are already present');
+          } catch (err) {
+            toast(err?.message || 'Could not read that backup', 'error');
+          }
+        },
+      },
+    ],
+  });
+}
+
 function backupButtons(domain, entry) {
   return h('div', { class: 'row backup-actions', style: { gap: '6px' } },
     h('button', {
@@ -508,6 +539,14 @@ function backupButtons(domain, entry) {
       text: 'Restore',
       onclick: () => confirmRestoreRemote(domain, entry),
     }),
+    domain === DOMAINS.MANAGEMENT
+      ? h('button', {
+        class: 'btn btn-outline btn-sm backup-restore-labels',
+        text: 'Restore labels',
+        title: 'Add back missing labels and their ticket links from this backup',
+        onclick: () => confirmRestoreLabels(entry),
+      })
+      : null,
     h('button', {
       class: 'btn btn-ghost btn-sm',
       text: 'Download',
