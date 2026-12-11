@@ -23,16 +23,20 @@ function sortedLabelNames(labels) {
   });
 }
 
-/** Priority prefix `[P1]`/`[P2]`/`[P3]`; '' for 0/none (clamped 0..3). */
+/**
+ * Priority prefix on a 1..3 scale: `[Priority 1/3]` … `[Priority 3/3]`
+ * (3/3 = highest). The explicit "Priority n/3" wording keeps the pasted text
+ * understandable to someone who does not know the app. '' for 0/none.
+ */
 export function priorityPrefix(priority) {
   const value = Math.min(3, Math.max(0, Math.round(Number(priority) || 0)));
-  return value ? `[P${value}] ` : '';
+  return value ? `[Priority ${value}/3] ` : '';
 }
 
 /**
  * Minimal paste-ready ticket text: an optional `[labels]` first line (omitted
  * entirely when the ticket has no labels), then the ticket title prefixed with
- * `[P<n>] ` when the priority is 1..3 (v14 G), a blank line and the long-text
+ * `[Priority n/3] ` when the priority is 1..3 (3/3 = highest) (v14 G), a blank line and the long-text
  * details. No other metadata is included and empty details yield just the title
  * line. The block always ends with exactly one newline.
  */

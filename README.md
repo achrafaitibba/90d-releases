@@ -43,6 +43,31 @@ Everything the phone does except device-only features:
   plus local (IndexedDB) device backups.
 - **Alarms are phone-only**: the web shows today's alarm times read-only.
 
+## V14 additions
+
+- **Ticket attachments** — from the ticket editor attach images/screenshots or any
+  file (≤512 KB each, 8 per ticket; images are downscaled): draft previews before
+  saving, images shown inline in the editor and in a card's expanded **Details**,
+  files offer **Download** and a **Preview** when the browser can render them, and
+  a `📎 n` badge marks tickets with attachments. Metadata syncs in the snapshot;
+  bytes live in your own Firestore account (`users/{uid}/sync/att_*`), so no
+  rules change is needed.
+- **Free hours** — the custom-task editor and the per-day hobby time dialog on
+  Today/Tomorrow show `Free hours: …` and `Starts at HH:mm: …`, computed from the
+  day's timed hobbies/tasks (canceled items skipped) and updating live with the
+  draft start/end you are editing.
+- **Backup deletion** — cloud and local backup lists (both domains) get
+  checkboxes, **Select all** and **Delete selected (n)** with a confirmation; the
+  newest backup of each list is always kept.
+- **100% calendar glow** — days whose importance-weighted achievement is exactly
+  100% get a green glowing border in the month grid.
+- **Activity order fix** — subtask summaries in the day activity list render one
+  item at a time in their real order, so Arabic/RTL names no longer make ✓/✗
+  appear next to the wrong item.
+- **Copy as text with priority** — the copied block now prefixes the title with
+  `[Priority n/3]` (3/3 = highest) so shared text is readable without app
+  context; labels still go on their own line before the title.
+
 ## Projects & notes
 
 The web client also ships a project-management area, independent from the hobby

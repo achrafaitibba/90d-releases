@@ -74,6 +74,7 @@ function imageRow(meta) {
     if (!doc) {
       thumb.classList.remove('ticket-card-attachment-loading');
       thumb.textContent = '⚠';
+      thumb.title = 'Not uploaded yet — open this ticket on the device that added it, or sign in there';
       return;
     }
     thumb.classList.remove('ticket-card-attachment-loading');

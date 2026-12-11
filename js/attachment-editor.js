@@ -142,25 +142,38 @@ export function ticketAttachmentsEditor({ ticket = null } = {}) {
     previewNode.hidden = false;
   };
 
+  // In-app image review: clicking any thumbnail (draft or saved) opens the
+  // attachment preview overlay — never the browser's native image view.
+  const showThumb = (wrap, src, meta, launchPreview) => {
+    wrap.classList.remove('attachment-thumb-loading');
+    wrap.replaceChildren(h('img', { class: 'attachment-thumb-img', alt: meta.name, src }));
+    wrap.title = 'Click to preview';
+    wrap.addEventListener('click', (event) => {
+      event.stopPropagation();
+      launchPreview();
+    });
+  };
+
   const imageThumb = (meta, launchPreview) => {
     // Existing image: lazy fetch with a loading placeholder; drafts already
     // have their data URL from the canvas re-encode.
     const wrap = h('span', { class: 'attachment-thumb attachment-thumb-loading', text: '…' });
     if (meta.dataUrl) {
-      wrap.classList.remove('attachment-thumb-loading');
-      wrap.replaceChildren(h('img', { class: 'attachment-thumb-img', alt: meta.name, src: meta.dataUrl }));
+      showThumb(wrap, meta.dataUrl, meta, launchPreview);
       return wrap;
     }
     (async () => {
       try {
         const doc = await fetchAttachment(authorUid(), meta.id);
-        if (!doc) { wrap.textContent = '⚠'; return; }
-        wrap.classList.remove('attachment-thumb-loading');
-        wrap.replaceChildren(h('img', { class: 'attachment-thumb-img', alt: meta.name, src: attachmentDataUrl(doc) }));
-        wrap.title = 'Click to preview';
-        wrap.addEventListener('click', () => launchPreview());
+        if (!doc) {
+          wrap.textContent = '⚠';
+          wrap.title = 'Not uploaded yet — open this ticket on the device that added it, or sign in there';
+          return;
+        }
+        showThumb(wrap, attachmentDataUrl(doc), meta, launchPreview);
       } catch {
         wrap.textContent = '⚠';
+        wrap.title = 'Could not load this attachment';
       }
     })();
     return wrap;
