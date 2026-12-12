@@ -16,8 +16,13 @@ import {
   localBackupsStatus, resetTracking, setChallengeStart, store,
 } from '../store.js';
 import {
-  backupNow, deleteBackups, getBackup, isBackupRulesError, listBackups, restoreBackup,
+  backupNow, deleteAttachment, deleteBackups, fetchAttachment, getBackup, isBackupRulesError,
+  listBackups, restoreBackup, uploadAttachment, currentAuthUid,
 } from '../firebase.js';
+import {
+  attachmentRefs, base64ToBytes, bytesToBase64, createManagementArchive, looksLikeZipFile,
+  readManagementArchive,
+} from '../management-zip.js';
 import { setThemeMode, themeMode } from '../theme.js';
 import { SNAPSHOT_SCHEMA } from '../config.js';
 
@@ -54,6 +59,105 @@ function download(name, text) {
   setTimeout(() => URL.revokeObjectURL(url), 4000);
 }
 
+function downloadBlob(name, bytes, type) {
+  const blob = new Blob([bytes], { type });
+  const url = URL.createObjectURL(blob);
+  const a = h('a', { href: url, download: name });
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+
+/** Self-contained management export: snapshot JSON + the actual attachment bytes. */
+async function exportManagementZip() {
+  const uid = currentAuthUid() || (store.mode === 'demo' ? 'demo' : null);
+  if (!uid) { toast('Sign in to export the files themselves', 'error'); return; }
+  if (store.mode === 'live' && store.dataUid !== uid) {
+    toast('Your account changed in another tab — reload the page first', 'error');
+    return;
+  }
+  const snapshot = serializeManagementSnapshot(store.db);
+  const refs = attachmentRefs(snapshot);
+  const files = [];
+  let skipped = 0;
+  for (const ref of refs) {
+    try {
+      // eslint-disable-next-line no-await-in-loop
+      const doc = await fetchAttachment(uid, ref.id);
+      const bytes = doc?.data ? base64ToBytes(doc.data) : null;
+      if (!bytes || !bytes.length) { skipped += 1; continue; }
+      files.push({ id: ref.id, bytes });
+    } catch {
+      skipped += 1;
+    }
+  }
+  try {
+    const archive = createManagementArchive(snapshot, files);
+    downloadBlob(`90d-management-${todayKey()}-with-files.zip`, archive.bytes, 'application/zip');
+    toast(skipped
+      ? `Management ZIP downloaded — ${archive.included} file(s) included, ${skipped} unavailable`
+      : `Management ZIP downloaded with ${archive.included} file(s)`);
+  } catch (err) {
+    toast(err?.message || 'Could not build the ZIP export', 'error');
+  }
+}
+
+/** Import a self-contained management ZIP: upload its files, then replace the domain. */
+async function importManagementZip(file) {
+  let parsed;
+  try {
+    parsed = await readManagementArchive(await file.arrayBuffer());
+  } catch (err) {
+    toast(err?.message || 'Could not read that ZIP file', 'error');
+    return;
+  }
+  const count = parsed.attachments.length;
+  const missing = parsed.missing.length;
+  confirm({
+    title: 'Import management ZIP?',
+    body: h('div', null,
+      h('p', { style: { margin: '0 0 8px' }, text: `This replaces the current management domain with the ZIP contents (${parsed.snapshot.tickets.length} tickets, ${count} attached file${count === 1 ? '' : 's'}). The hobbies domain is untouched. This cannot be undone.` }),
+      missing ? h('p', { class: 'small muted', style: { margin: 0 }, text: `${missing} referenced file${missing === 1 ? ' is' : 's are'} missing from the archive; those attachments will not be usable.` }) : null),
+    label: 'Import',
+    onConfirm: async () => {
+      const uid = currentAuthUid() || (store.mode === 'demo' ? 'demo' : null);
+      if (!uid) { toast('Sign in first', 'error'); return false; }
+      if (store.mode === 'live' && store.dataUid !== uid) {
+        toast('Your account changed in another tab — reload the page first', 'error');
+        return false;
+      }
+      const uploaded = [];
+      try {
+        for (const attachment of parsed.attachments) {
+          // eslint-disable-next-line no-await-in-loop
+          await uploadAttachment(uid, {
+            id: attachment.id,
+            ticketId: attachment.ticketId,
+            name: attachment.name,
+            mime: attachment.mime,
+            size: attachment.bytes.length,
+            data: bytesToBase64(attachment.bytes),
+            createdAt: Date.now(),
+          });
+          uploaded.push(attachment.id);
+        }
+      } catch (err) {
+        for (const id of uploaded) {
+          try {
+            // eslint-disable-next-line no-await-in-loop
+            await deleteAttachment(uid, id);
+          } catch { /* best effort */ }
+        }
+        toast(`Could not upload the files: ${err?.message || err}`, 'error');
+        return false; // keep the dialog open
+      }
+      await applyExplicitReplacement(DOMAINS.MANAGEMENT, () => importManagementData(parsed.snapshot), `Management data imported with ${count} file${count === 1 ? '' : 's'}`);
+      return true;
+    },
+  });
+}
+
 function exportHobbies() {
   download(`90d-hobbies-${todayKey()}.json`, JSON.stringify(serializeHobbySnapshot(store.db), null, 2));
   toast('Hobbies backup downloaded');
@@ -64,13 +168,26 @@ function exportManagement() {
   toast('Management backup downloaded');
 }
 
-/** Import one domain from a JSON file; only that domain is replaced. */
+/** Import one domain from a JSON file (or a self-contained ZIP for management). */
 function importDomain(domain, label) {
-  const input = h('input', { type: 'file', accept: 'application/json,.json', style: { display: 'none' } });
+  const accept = domain === DOMAINS.MANAGEMENT
+    ? 'application/json,application/zip,.json,.zip'
+    : 'application/json,.json';
+  const input = h('input', { type: 'file', accept, style: { display: 'none' } });
   input.addEventListener('change', async () => {
     const file = input.files?.[0];
     input.remove();
     if (!file) return;
+    if (domain === DOMAINS.MANAGEMENT) {
+      try {
+        if (await looksLikeZipFile(file)) {
+          await importManagementZip(file);
+          return;
+        }
+      } catch {
+        /* not a ZIP after all: fall through to the JSON parser */
+      }
+    }
     try {
       const text = await file.text();
       const data = JSON.parse(text);
@@ -817,21 +934,37 @@ function challengeGroup() {
 // ------------------------------------------------------------------------ data
 
 function dataActions(domain, label) {
+  const isManagement = domain === DOMAINS.MANAGEMENT;
+  const exportControls = [
+    h('button', {
+      class: 'btn btn-ghost btn-sm',
+      text: 'Download JSON',
+      onclick: isManagement ? exportManagement : exportHobbies,
+    }),
+  ];
+  if (isManagement) {
+    exportControls.push(h('button', {
+      class: 'btn btn-outline btn-sm',
+      text: 'ZIP + files',
+      title: 'Self-contained export: includes the actual images/files, not just their references',
+      onclick: exportManagementZip,
+    }));
+  }
   return [
     settingRow({
       emoji: '📤',
       title: `Export ${label}`,
-      sub: `Download the ${label} data as JSON (independent from the other domain).`,
-      control: h('button', {
-        class: 'btn btn-ghost btn-sm',
-        text: 'Download JSON',
-        onclick: domain === DOMAINS.HOBBY ? exportHobbies : exportManagement,
-      }),
+      sub: isManagement
+        ? 'Download the management data as JSON, or a self-contained ZIP that also contains the attachment files.'
+        : `Download the ${label} data as JSON (independent from the other domain).`,
+      control: h('div', { class: 'row', style: { gap: '6px' } }, exportControls),
     }),
     settingRow({
       emoji: '📥',
       title: `Import ${label}`,
-      sub: `Restore a ${label} JSON backup (replaces only this domain).`,
+      sub: isManagement
+        ? 'Restore a management JSON backup or a self-contained ZIP with its files (replaces only this domain).'
+        : `Restore a ${label} JSON backup (replaces only this domain).`,
       control: h('button', {
         class: 'btn btn-outline btn-sm',
         text: 'Choose file',
