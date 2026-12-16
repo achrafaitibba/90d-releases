@@ -7,9 +7,23 @@ import { fullDateLabel, todayKey, minutesToLabel } from '../dates.js';
 import { TYPES, showsOn, todosFor } from '../logic.js';
 import { checkButton, emptyHint, groupLabel, header, hobbyCard } from '../components.js';
 import { dayDetail } from '../dayview.js';
-import { deleteTodo, store, toggleTodo } from '../store.js';
+import { deleteTodo, hijriAdjustments, store, toggleTodo } from '../store.js';
+import { gregorianDateLabel } from '../date-picker.js';
+import { hijriShortLabel } from '../hijri.js';
 import { openTaskEditor } from '../screens/task-editor.js';
 import { goBack, navigate } from '../router.js';
+
+// v15 §5: a before-start card stays a normal hobby card, with a small
+// "optional" hint appended (the shared card markup is not rebuilt).
+function optionalHobbyCard(db, hobby, key) {
+  const card = hobbyCard(db, hobby, key, { context: 'day', onOpen: (hh) => navigate(`/hobby/${hh.id}`) });
+  card.classList.add('optional-card');
+  card.appendChild(h('div', {
+    class: 'optional-card-hint small muted',
+    text: `Optional — this hobby starts ${gregorianDateLabel(hobby.startDate)}.`,
+  }));
+  return card;
+}
 
 function taskRow(todo, key) {
   return h('div', { class: 'task-row' },
@@ -50,13 +64,19 @@ export function dayScreen(rawKey) {
   const key = /^\d{4}-\d{2}-\d{2}$/.test(rawKey) ? rawKey : todayKey();
   const isToday = key === todayKey();
   const hobbies = db.hobbies.filter((hobby) => showsOn(hobby, key));
-  const scheduled = hobbies.filter((hobby) => hobby.type !== TYPES.OCCASIONAL);
-  const occasional = hobbies.filter((hobby) => hobby.type === TYPES.OCCASIONAL);
+  // v15 §5: a day before the hobby's start date is optional — still shown (and
+  // loggable) but grouped separately and never counted as required.
+  const beforeStart = hobbies.filter((hobby) => hobby.startDate && key < hobby.startDate);
+  const active = hobbies.filter((hobby) => !(hobby.startDate && key < hobby.startDate));
+  const scheduled = active.filter((hobby) => hobby.type !== TYPES.OCCASIONAL);
+  const occasional = active.filter((hobby) => hobby.type === TYPES.OCCASIONAL);
   const todos = todosFor(db, key);
 
   const node = h('div', null,
     header({
+      // v15.2 §1.5: Gregorian title + Hijri sub-label on two lines.
       title: fullDateLabel(key),
+      sub: hijriShortLabel(key, hijriAdjustments()),
       eyebrow: isToday ? 'Today' : 'Day',
       back: () => goBack('/calendar'),
       right: isToday ? null : [h('button', { class: 'btn btn-ghost btn-sm', text: 'Jump to today', onclick: () => navigate('/today') })],
@@ -67,6 +87,12 @@ export function dayScreen(rawKey) {
         ...scheduled.map((hobby) => hobbyCard(db, hobby, key, { context: 'day', onOpen: (hh) => navigate(`/hobby/${hh.id}`) })),
         occasional.length ? groupLabel('Occasional') : null,
         ...occasional.map((hobby) => hobbyCard(db, hobby, key, { context: 'day', onOpen: (hh) => navigate(`/hobby/${hh.id}`) })),
+        beforeStart.length
+          ? h('div', { class: 'optional-group' },
+            groupLabel('Optional (before the start date)'),
+            h('div', { class: 'optional-group-hint small muted', text: 'These hobbies start later — logging now is optional and never counts as missed.' }),
+            ...beforeStart.map((hobby) => optionalHobbyCard(db, hobby, key)))
+          : null,
       )
       : h('div', { class: 'card' }, emptyHint('No hobbies for this day.')),
     h('div', { style: { height: '12px' } }),

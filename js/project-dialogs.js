@@ -14,8 +14,9 @@ import {
   LABEL_COLORS, cloneTicketToProject, createLabel, createProject, createTicket,
   defaultStatuses, deleteProject, deleteStatusTemplate, deleteTicket,
   moveNoteRowsToProject, moveTicketToProject, nextId, saveStatusTemplate, store,
-  updateLabel, updateNoteRow, updateProject, updateTicket, deleteLabel,
+  ticketLabel, updateLabel, updateNoteRow, updateProject, updateTicket, deleteLabel,
 } from './store.js';
+import { TICKET_PREFIX_MAX, sanitiseTicketPrefix } from './snapshot.js';
 import { navigate } from './router.js';
 
 const COLORS = ['#16A34A', '#2563EB', '#F59E0B', '#DC2626', '#8B5CF6', '#111827', '#0D9488', '#DB2777'];
@@ -199,6 +200,17 @@ export function openProjectEditor({ project = null, onSaved } = {}) {
   const isEdit = Boolean(project);
   const nameInput = textInput(project?.name || '', 'e.g. 90d web');
   const descInput = textInput(project?.description || '', 'What is this project about?');
+  // v15 §2.3: per-project ticket prefix (`90d-12`). Sanitised on save by the
+  // store; the field just caps the length and shows the helper copy.
+  const prefixInput = h('input', {
+    type: 'text',
+    class: 'ticket-prefix-input',
+    value: project?.ticketPrefix || '',
+    placeholder: 'e.g. 90d',
+    maxlength: String(TICKET_PREFIX_MAX),
+    'data-focus': 'ticketPrefix',
+    autocomplete: 'off',
+  });
   const state = {
     color: project?.color || '#16A34A',
     statuses: (project?.statuses?.length ? project.statuses : defaultStatuses()).map((s) => ({ ...s })),
@@ -411,10 +423,12 @@ export function openProjectEditor({ project = null, onSaved } = {}) {
     const name = nameInput.value.trim();
     if (!name) { toast('Give the project a name', 'error'); return false; }
     const statuses = state.statuses.map((s) => ({ id: s.id, name: s.name.trim() || 'Status' }));
+    const ticketPrefix = sanitiseTicketPrefix(prefixInput.value);
     if (isEdit) {
       updateProject(project.id, {
         name,
         description: descInput.value,
+        ticketPrefix,
         color: state.color,
         statuses,
         defaultStatusId: state.defaultStatusId,
@@ -426,6 +440,7 @@ export function openProjectEditor({ project = null, onSaved } = {}) {
       const id = createProject({
         name,
         description: descInput.value,
+        ticketPrefix,
         color: state.color,
         statuses,
         defaultStatusId: state.defaultStatusId,
@@ -444,6 +459,8 @@ export function openProjectEditor({ project = null, onSaved } = {}) {
     body: h('div', null,
       field('Name', nameInput),
       field('Description (optional)', descInput),
+      field('Ticket prefix', prefixInput,
+        'Tickets show as PREFIX-1, PREFIX-2 … Leave empty to show #1, #2 …'),
       field('Colour', colorRow),
       templateSection,
       field('Statuses', statusList, 'Use the arrows to reorder, set the default status, add or remove columns. Deleting a status moves its tickets to the default status.'),
@@ -579,11 +596,18 @@ export function openTicketEditor({ ticket = null, projectId, defaultStatusId = n
     return true;
   };
 
+  const numberLabel = ticketLabel(project, ticket || { number: 0 });
   dialog({
-    title: isEdit ? 'Edit ticket' : `New ticket · ${project.name}`,
+    title: `${numberLabel} · ${isEdit ? 'Edit ticket' : 'New ticket'}`,
     wide: true,
     body: h('div', null,
       field('Title', titleInput),
+      // v15 §2.3: the (automatic, not editable) ticket number under the title.
+      isEdit
+        ? h('div', { class: 'ticket-number-readonly small muted' },
+          'Ticket number ',
+          h('span', { class: 'ticket-number-label', text: numberLabel }))
+        : null,
       field('Details (long text)', descInput),
       attachments.node,
       copySection,

@@ -5,6 +5,7 @@
 // and finally the docs of removed attachments are deleted best-effort.
 
 import { h, toast } from './dom.js';
+import { openImageLightbox } from './image-lightbox.js';
 import { nextId, store } from './store.js';
 import { deleteAttachment, deleteAttachmentDocs, fetchAttachment, uploadAttachment } from './firebase.js';
 import {
@@ -127,7 +128,19 @@ export function ticketAttachmentsEditor({ ticket = null } = {}) {
     if (kind === 'text') {
       previewNode.replaceChildren(h('pre', { class: 'attachment-preview-text', text: base64ToText(doc.data) }));
     } else if (kind === 'image') {
-      previewNode.replaceChildren(h('img', { class: 'attachment-preview-img', alt: meta.name, src: attachmentDataUrl(doc) }));
+      // v15 §3: images open the full-screen lightbox (zoom/pan/download)
+      // instead of the old inline `.attachment-preview-img` panel.
+      const url = attachmentDataUrl(doc);
+      if (!url) {
+        toast('That attachment could not be read', 'error');
+        return;
+      }
+      openImageLightbox({ src: url, name: meta.name, downloadUrl: /^(data:|blob:)/i.test(url) ? url : null });
+      // v15: the lightbox replaces the inline preview node, so it must never be
+      // marked "open" here — otherwise the next click on the same thumbnail
+      // would be swallowed by the preview toggle and the lightbox would not
+      // reopen after a close.
+      return;
     } else if (kind === 'embed') {
       const url = URL.createObjectURL(base64ToBlob(doc.data, doc.mime));
       previewNode._blobUrl = url;

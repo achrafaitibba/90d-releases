@@ -7,8 +7,124 @@
 import { SNAPSHOT_SCHEMA } from './config.js';
 import { clampHobbyWeight } from './logic.js';
 import { attachmentsToWire, parseAttachments } from './attachments.js';
+import { hijriAdjustmentsToWire } from './hijri.js';
 
 const DAY_CSV = ['MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY', 'SUNDAY'];
+
+// v15: legacy hobbies (no/invalid `startDate`) count from this date on — the
+// user's requested migration default (docs/FEATURES_V15.md §5).
+export const HOBBY_START_DATE_DEFAULT = '2026-11-21';
+
+// v15: per-project ticket prefix (`90d-12`). Letters/digits/_/- only, max 12.
+export const TICKET_PREFIX_MAX = 12;
+
+/** `'YYYY-MM-DD'` sanity check (the app's only stored date-key format). */
+export function isValidDateKey(value) {
+  const key = String(value ?? '');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(key)) return false;
+  const [y, m, d] = key.split('-').map(Number);
+  const date = new Date(Date.UTC(y, m - 1, d));
+  return date.getUTCFullYear() === y && date.getUTCMonth() === m - 1 && date.getUTCDate() === d;
+}
+
+/** Trim + strip everything outside `[A-Za-z0-9_-]`, cap at 12 characters. */
+export function sanitiseTicketPrefix(value) {
+  return String(value ?? '')
+    .trim()
+    .replace(/[^A-Za-z0-9_-]/g, '')
+    .slice(0, TICKET_PREFIX_MAX);
+}
+
+/** Legacy/absent start dates migrate to the documented default. */
+export function sanitiseHobbyStartDate(value) {
+  return isValidDateKey(value) ? String(value) : HOBBY_START_DATE_DEFAULT;
+}
+
+/**
+ * Deterministic ticket-number normalisation (docs/FEATURES_V15.md §2.2). Pure
+ * and idempotent. Accepts either a ticket array or a db/wire snapshot
+ * (`{ tickets }`); returns the array, or the snapshot for the object form.
+ */
+export function normaliseTicketNumbers(target) {
+  const isArray = Array.isArray(target);
+  const tickets = isArray ? target : (target && Array.isArray(target.tickets) ? target.tickets : null);
+  if (!tickets) return target;
+  const byProject = new Map();
+  for (const ticket of tickets) {
+    const key = String(Number(ticket?.projectId) || 0);
+    if (!byProject.has(key)) byProject.set(key, []);
+    byProject.get(key).push(ticket);
+  }
+  const changes = new Map();
+  const number = (t) => Math.max(0, Math.round(Number(t?.number) || 0));
+  const createdAt = (t) => Number(t?.createdAt) || 0;
+  const idOf = (t) => Number(t?.id) || 0;
+  for (const list of byProject.values()) {
+    const byCreated = [...list].sort((a, b) => (createdAt(a) - createdAt(b)) || (idOf(a) - idOf(b)));
+    let max = 0;
+    for (const ticket of list) max = Math.max(max, number(ticket));
+    let next = max + 1;
+    // Unassigned tickets get the next free numbers, oldest first.
+    for (const ticket of byCreated) {
+      if (number(ticket) > 0) continue;
+      changes.set(ticket, next);
+      next += 1;
+    }
+    // Duplicates: keep the first by (createdAt, id), renumber the later ones.
+    const positives = list
+      .map((ticket) => ({ ticket, n: changes.has(ticket) ? changes.get(ticket) : number(ticket) }))
+      .filter((entry) => entry.n > 0)
+      .sort((a, b) => (a.n - b.n) || (createdAt(a.ticket) - createdAt(b.ticket)) || (idOf(a.ticket) - idOf(b.ticket)));
+    const keptNumbers = new Set();
+    for (const { ticket, n } of positives) {
+      if (!keptNumbers.has(n)) {
+        keptNumbers.add(n);
+        continue;
+      }
+      changes.set(ticket, next);
+      next += 1;
+    }
+  }
+  if (!changes.size) return isArray ? tickets : target;
+  const normalised = tickets.map((ticket) => (changes.has(ticket)
+    ? { ...ticket, number: changes.get(ticket) }
+    : ticket));
+  if (isArray) return normalised;
+  target.tickets = normalised;
+  return target;
+}
+
+// v15 targets: `target` is nullable (wire -1); legacy `0`/negative means "none".
+function parseTargetGoal(value) {
+  if (value == null || value === '') return null;
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  return n;
+}
+
+export const TARGET_ITEM_NAME_MAX = 80;
+
+/** Valid `{id,name,amount,at}` items, de-duplicated and sorted by (at, id). */
+export function normaliseTargetItems(raw) {
+  if (!Array.isArray(raw)) return [];
+  const byId = new Map();
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const id = num(item.id, 0);
+    const name = String(item.name ?? '').trim().slice(0, TARGET_ITEM_NAME_MAX);
+    const amount = Number(item.amount);
+    // Wire parity with Android (sync/FirestoreSyncManager + AppDatabase):
+    // require a positive finite id/amount/name and drop everything else.
+    // A missing/non-finite/negative `at` is treated as 0 (legacy rows never
+    // wrote the field), never as a reason to lose a valid entry.
+    const atRaw = item.at == null || item.at === '' ? 0 : Number(item.at);
+    const at = Number.isFinite(atRaw) && atRaw >= 0 ? atRaw : 0;
+    if (!(id > 0) || !name || !Number.isFinite(amount) || amount <= 0) continue;
+    if (byId.has(id)) continue;
+    byId.set(id, { id, name, amount, at });
+  }
+  return [...byId.values()].sort((a, b) => (a.at - b.at) || (a.id - b.id));
+}
 
 const num = (v, fallback = 0) => {
   const n = Number(v);
@@ -51,6 +167,9 @@ export function emptyDb() {
     challengeStartUpdatedAt: 0,
     quote: '',
     quoteUpdatedAt: 0,
+    // v15.2: user Hijri first-day overrides (JSON string, synced hobby domain).
+    hijriAdjustments: '',
+    hijriAdjustmentsUpdatedAt: 0,
     updatedAt: 0,
     // rebuilt indexes
     hobbiesById: new Map(),
@@ -137,6 +256,8 @@ function parseHobby(raw) {
     showCounter: raw.showCounter !== false,
     // v13: only these hobbies offer a cancel action on Today.
     cancellable: Boolean(raw.cancellable),
+    // v15: the hobby only counts from this day on (legacy -> 2026-11-21).
+    startDate: sanitiseHobbyStartDate(raw.startDate),
   };
 }
 
@@ -186,6 +307,8 @@ export function parseSnapshot(data) {
   db.challengeStartUpdatedAt = num(data?.challengeStartUpdatedAt, 0);
   db.quote = typeof data?.quote === 'string' ? data.quote : '';
   db.quoteUpdatedAt = num(data?.quoteUpdatedAt, 0);
+  db.hijriAdjustments = hijriAdjustmentsToWire(data?.hijriAdjustments);
+  db.hijriAdjustmentsUpdatedAt = Math.max(0, num(data?.hijriAdjustmentsUpdatedAt, 0));
   db.hobbies = (data?.hobbies || []).map(parseHobby).filter(Boolean)
     .sort((a, b) => a.sortOrder - b.sortOrder || a.id - b.id);
   db.subtasks = (data?.subtasks || []).map((s) => ({
@@ -265,15 +388,19 @@ export function parseSnapshot(data) {
   }
   db.cancellations = new Map([...db.cancellations.entries()].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)));
   // v13 targets: order is `sortOrder` then `id`; missing fields default.
+  // v15: `target` is nullable (`null` = no numeric goal), itemised tracking
+  // (`itemMode` + `items`) is optional and legacy records default to off.
   db.targets = (data?.targets || []).map((t) => ({
     id: num(t.id),
     name: t.name || '',
     icon: t.icon || '🎯',
     unit: t.unit || '',
-    target: num(t.target, 0),
+    target: parseTargetGoal(t.target),
     value: num(t.value, 0),
     baseline: num(t.baseline, 0),
     direction: String(t.direction || 'UP').toUpperCase() === 'DOWN' ? 'DOWN' : 'UP',
+    itemMode: Boolean(t.itemMode),
+    items: normaliseTargetItems(t.items),
     sortOrder: num(t.sortOrder, 0),
     ...managementTimestamps(t, now),
   })).filter((t) => t.id > 0)
@@ -294,6 +421,8 @@ export function parseSnapshot(data) {
     noteId: num(p.noteId, -1) >= 0 ? num(p.noteId) : null,
     archived: Boolean(p.archived),
     pinned: Boolean(p.pinned),
+    // v15: display prefix for this project's tickets (`90d-12`), '' = none.
+    ticketPrefix: sanitiseTicketPrefix(p.ticketPrefix),
     ...managementTimestamps(p, now),
   })).filter((p) => p.id > 0);
   db.labels = (data?.labels || []).map((l) => ({
@@ -321,6 +450,8 @@ export function parseSnapshot(data) {
     labelIds: parseLabelIds(t.labelIds),
     // v14: attachment metadata (bytes live outside the snapshot).
     attachments: parseAttachments(t.attachments),
+    // v15: display identity inside the project (`90d-12`), 0 = unassigned.
+    number: Math.max(0, Math.round(num(t.number, 0))),
     ...managementTimestamps(t, now),
   })).filter((t) => t.id > 0);
   db.notes = (data?.notes || []).map((n) => ({
@@ -343,6 +474,8 @@ export function parseSnapshot(data) {
     labelIds: parseLabelIds(r.labelIds),
     ...managementTimestamps(r, now),
   })).filter((r) => r.id > 0);
+  // v15: deterministic ticket numbers (legacy tickets all had `number = 0`).
+  normaliseTicketNumbers(db);
   return reindex(db);
 }
 
@@ -402,6 +535,8 @@ export function hobbyToWire(h) {
     showChallengeStreak: h.showChallengeStreak,
     showCounter: h.showCounter,
     cancellable: Boolean(h.cancellable),
+    // v15: required-ness floor (legacy records get the migration default).
+    startDate: sanitiseHobbyStartDate(h.startDate),
   };
 }
 
@@ -437,10 +572,15 @@ export function targetToWire(t) {
     name: t.name,
     icon: t.icon || '🎯',
     unit: t.unit || '',
-    target: Number(t.target) || 0,
+    // v15: -1 sentinel = no numeric goal; itemised tracking stays optional.
+    target: t.target == null ? -1 : Number(t.target),
     value: Number(t.value) || 0,
     baseline: Number(t.baseline) || 0,
     direction: t.direction === 'DOWN' ? 'DOWN' : 'UP',
+    itemMode: Boolean(t.itemMode),
+    items: normaliseTargetItems(t.items).map((item) => ({
+      id: item.id, name: item.name, amount: item.amount, at: item.at,
+    })),
     sortOrder: t.sortOrder || 0,
     createdAt: t.createdAt || 0,
     updatedAt: t.updatedAt || 0,
@@ -485,6 +625,7 @@ export function projectToWire(p) {
     noteId: p.noteId == null ? -1 : p.noteId,
     archived: Boolean(p.archived),
     pinned: Boolean(p.pinned),
+    ticketPrefix: sanitiseTicketPrefix(p.ticketPrefix),
     createdAt: p.createdAt || 0,
     updatedAt: p.updatedAt || 0,
   };
@@ -531,6 +672,7 @@ export function ticketToWire(t) {
     labelIds: labelIdsToWire(t.labelIds),
     // v14: sorted/unique attachment metadata; bytes never enter the snapshot.
     attachments: attachmentsToWire(t.attachments),
+    number: Math.max(0, Math.round(Number(t.number) || 0)),
     createdAt: t.createdAt || 0,
     updatedAt: t.updatedAt || 0,
   };
@@ -579,6 +721,8 @@ export function serializeHobbySnapshot(db) {
     challengeStartUpdatedAt: db.challengeStartUpdatedAt || 0,
     quote: db.quote || '',
     quoteUpdatedAt: db.quoteUpdatedAt || 0,
+    hijriAdjustments: hijriAdjustmentsToWire(db.hijriAdjustments),
+    hijriAdjustmentsUpdatedAt: Math.max(0, Number(db.hijriAdjustmentsUpdatedAt) || 0),
     hobbies: db.hobbies.map(hobbyToWire),
     subtasks: db.subtasks.map((s) => ({ id: s.id, hobbyId: s.hobbyId, name: s.name, position: s.position })),
     logs: db.logs.map(logToWire),
@@ -626,6 +770,8 @@ export function serializeSnapshot(db) {
     challengeStartUpdatedAt: db.challengeStartUpdatedAt || 0,
     quote: db.quote || '',
     quoteUpdatedAt: db.quoteUpdatedAt || 0,
+    hijriAdjustments: hijriAdjustmentsToWire(db.hijriAdjustments),
+    hijriAdjustmentsUpdatedAt: Math.max(0, Number(db.hijriAdjustmentsUpdatedAt) || 0),
     hobbies: db.hobbies.map(hobbyToWire),
     subtasks: db.subtasks.map((s) => ({ id: s.id, hobbyId: s.hobbyId, name: s.name, position: s.position })),
     logs: db.logs.map(logToWire),
@@ -660,6 +806,8 @@ export const EMPTY_WIRE = Object.freeze({
   challengeStartUpdatedAt: 0,
   quote: '',
   quoteUpdatedAt: 0,
+  hijriAdjustments: '',
+  hijriAdjustmentsUpdatedAt: 0,
   hobbies: [],
   subtasks: [],
   logs: [],
@@ -900,6 +1048,33 @@ export function mergeThreeWay(baseWire, localWire, remoteWire, preferLocal, doma
         : (preferLocal ? quoteParts[1] : quoteParts[2]);
     out.quote = quotePick.value;
     out.quoteUpdatedAt = quotePick.at;
+
+    // v15.2: hijriAdjustments (first-day JSON string) — like quote: newest
+    // hijriAdjustmentsUpdatedAt wins, tie -> preferLocal. The field is only
+    // emitted when at least one side knows it, so legacy snapshots stay
+    // byte-identical through the merge.
+    const hijriKnown = [base, local, remote].some((wire) => wire
+      && (Object.prototype.hasOwnProperty.call(wire, 'hijriAdjustments')
+        || Object.prototype.hasOwnProperty.call(wire, 'hijriAdjustmentsUpdatedAt')));
+    if (hijriKnown) {
+      const hijriParts = [
+        { value: hijriAdjustmentsToWire(base.hijriAdjustments), at: Number(base.hijriAdjustmentsUpdatedAt) || 0 },
+        { value: hijriAdjustmentsToWire(local.hijriAdjustments), at: Number(local.hijriAdjustmentsUpdatedAt) || 0 },
+        { value: hijriAdjustmentsToWire(remote.hijriAdjustments), at: Number(remote.hijriAdjustmentsUpdatedAt) || 0 },
+      ];
+      const hijriLocalChanged = !same(hijriParts[1], hijriParts[0]);
+      const hijriRemoteChanged = !same(hijriParts[2], hijriParts[0]);
+      let hijriPick;
+      if (!hijriLocalChanged) hijriPick = hijriParts[2];
+      else if (!hijriRemoteChanged) hijriPick = hijriParts[1];
+      else hijriPick = hijriParts[1].at > hijriParts[2].at
+        ? hijriParts[1]
+        : hijriParts[1].at < hijriParts[2].at
+          ? hijriParts[2]
+          : (preferLocal ? hijriParts[1] : hijriParts[2]);
+      out.hijriAdjustments = hijriPick.value;
+      out.hijriAdjustmentsUpdatedAt = hijriPick.at;
+    }
   }
 
   for (const collection of COLLECTIONS) {
@@ -934,6 +1109,9 @@ export function mergeThreeWay(baseWire, localWire, remoteWire, preferLocal, doma
     }
     out[collection.name] = merged;
   }
+  // v15: re-run deterministic ticket numbering after the merge (duplicate
+  // numbers from concurrent creations are resolved identically on both clients).
+  if (Array.isArray(out.tickets)) out.tickets = normaliseTicketNumbers(out.tickets);
   return out;
 }
 

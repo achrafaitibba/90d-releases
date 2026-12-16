@@ -1,14 +1,22 @@
-// Hobby detail: stats, weekly bars, quick logging and history.
+// Hobby detail: stats, weekly bars, quick logging and the full day log list
+// with Log/Unlog toggles (docs/FEATURES_V15.md §4).
 
 import { h, dialog } from '../dom.js';
-import { todayKey, shortDateLabel } from '../dates.js';
+import { addDays, diffDays, fullDateLabel, todayKey } from '../dates.js';
 import {
-  TYPES, amountText, amountsLine, doneSubtaskIds, hobbyStats, isDone, recentFractions,
-  recentLabels, scheduleLine, subtasksOf, targetStatus, unitLabel,
+  TYPES, amountText, amountsLine, dayLogStatus, doneSubtaskIds, hobbyStats, isDone,
+  recentFractions, recentLabels, scheduleLine, subtasksOf,
 } from '../logic.js';
 import { emojiTile, header, hobbyCard } from '../components.js';
-import { deleteHobby, store } from '../store.js';
+import {
+  deleteHobby, hijriAdjustments, setCheckIn, store, toggleCheck, toggleSubtask,
+} from '../store.js';
 import { goBack, navigate } from '../router.js';
+import { gregorianDateLabel, hijriDayMonthLabel } from '../date-picker.js';
+
+// v15 §4: guard against absurdly old challenge starts (plain list, no
+// virtualisation needed for a normal 90-day challenge).
+const MAX_LOG_ROWS = 400;
 
 function statCard(value, label) {
   return h('div', { class: 'stat-card' }, h('div', { class: 'stat-value', text: String(value) }), h('div', { class: 'stat-label', text: label }));
@@ -31,49 +39,117 @@ function weekCard(db, hobby) {
   );
 }
 
-function historyRows(db, hobby) {
-  const rows = [];
-  const logs = db.logs
-    .filter((l) => l.hobbyId === hobby.id)
-    .sort((a, b) => b.loggedAt - a.loggedAt)
-    .slice(0, 15);
+// ------------------------------------------------------------ full day log
+// Replaces the old "last 15 log rows" History card: every day from the
+// challenge start (or the hobby start date) until today, newest first, each
+// with the status word and a Log/Unlog toggle where the hobby may be logged.
 
-  if (hobby.type === TYPES.SUBTASKS) {
-    const subs = subtasksOf(db, hobby.id);
-    const byDate = new Map();
-    for (const log of logs) {
-      if (log.subtaskId == null) continue;
-      if (!byDate.has(log.date)) byDate.set(log.date, new Set());
-      if (log.done) byDate.get(log.date).add(log.subtaskId);
-    }
-    for (const [date, done] of [...byDate.entries()].sort((a, b) => (a[0] < b[0] ? 1 : -1)).slice(0, 15)) {
-      rows.push({ date, text: `${done.size}/${subs.length} subtasks`, badge: done.size === subs.length ? ['✓', 'badge-primary'] : [`${done.size}/${subs.length}`, 'badge-neutral'] });
-    }
-    return rows;
-  }
-
-  const seen = new Set();
+function quantityAmounts(db, hobby, key) {
+  const logs = (db.logsByDay.get(`${hobby.id}|${key}`) || [])
+    .filter((log) => log.subtaskId == null && log.done);
+  if (!logs.length) return '';
+  const totals = {};
   for (const log of logs) {
-    if (hobby.type === TYPES.COMMON_TASKS) {
-      if (log.subtaskId == null) continue;
-      if (seen.has(log.date)) continue;
-      seen.add(log.date);
-      rows.push({ date: log.date, text: 'Selected task done', badge: ['✓', 'badge-primary'] });
-      continue;
+    for (const [unit, value] of Object.entries(log.amounts || {})) {
+      totals[unit] = (totals[unit] || 0) + value;
     }
-    if (log.subtaskId != null) continue;
-    if (seen.has(log.date) && !hobby.allowMultipleSessions) continue;
-    if (!hobby.allowMultipleSessions) seen.add(log.date);
-    const detail = hobby.type === TYPES.QUANTITY ? amountsLine(log.amounts, hobby.measurements) : '';
-    const text = [detail, log.comment].filter(Boolean).join(' · ') || (log.done ? 'Done' : 'Missed');
-    rows.push({
-      date: log.date,
-      text,
-      badge: log.done ? ['done', 'badge-primary'] : ['missed', 'badge-danger'],
-    });
-    if (rows.length >= 15) break;
   }
-  return rows;
+  return amountsLine(totals, hobby.measurements);
+}
+
+/**
+ * One shared log/unlog implementation for every hobby type (§4 toggle
+ * semantics): CHECK_IN / QUANTITY / OCCASIONAL store check-ins; SUBTASKS and
+ * COMMON_TASKS toggle every subtask of the day.
+ */
+function toggleDayStatus(hobby, key) {
+  const db = store.db;
+  const status = dayLogStatus(db, hobby, key);
+  if (!status.loggable) return;
+  const logging = !status.done;
+  switch (hobby.type) {
+    case TYPES.QUANTITY:
+      if (logging) {
+        // Fill every measurement with its target and mark the day done.
+        toggleCheck(hobby.id, key);
+        if (!isDone(store.db, store.db.hobbiesById.get(hobby.id), key)) toggleCheck(hobby.id, key);
+      } else {
+        setCheckIn(hobby.id, key, false);
+      }
+      return;
+    case TYPES.OCCASIONAL:
+      toggleCheck(hobby.id, key);
+      return;
+    case TYPES.SUBTASKS:
+    case TYPES.COMMON_TASKS: {
+      const subtasks = subtasksOf(db, hobby.id);
+      const doneIds = doneSubtaskIds(db, hobby.id, key);
+      for (const subtask of subtasks) {
+        if (logging && !doneIds.has(subtask.id)) toggleSubtask(hobby.id, subtask.id, key);
+        else if (!logging && doneIds.has(subtask.id)) toggleSubtask(hobby.id, subtask.id, key);
+      }
+      return;
+    }
+    default:
+      setCheckIn(hobby.id, key, logging);
+  }
+}
+
+function dayLogRow(db, hobby, key, adjustments) {
+  const status = dayLogStatus(db, hobby, key);
+  const badgeClass = status.statusText === 'logged'
+    ? 'badge-primary'
+    : status.statusText === 'missed' ? 'badge-danger' : 'badge-neutral';
+  const amounts = hobby.type === TYPES.QUANTITY ? quantityAmounts(db, hobby, key) : '';
+  return h('div', {
+    class: `log-day-row ${status.statusText === '—' ? 'not-required' : status.statusText}`,
+    'data-date': key,
+  },
+  h('div', { class: 'log-day-main' },
+    h('div', { class: 'log-day-dates' },
+      h('span', { class: 'log-day-date', text: fullDateLabel(key) }),
+      h('span', { class: 'log-day-hijri', text: hijriDayMonthLabel(key, adjustments) })),
+    amounts ? h('div', { class: 'log-day-amount small muted', text: amounts }) : null),
+  h('span', { class: `badge log-day-status ${badgeClass}`, text: status.statusText }),
+  status.loggable
+    ? h('button', {
+      type: 'button',
+      class: `btn btn-ghost btn-sm log-day-toggle ${status.done ? 'is-logged' : ''}`,
+      'data-date': key,
+      text: status.done ? 'Unlog' : 'Log',
+      onclick: () => toggleDayStatus(hobby, key),
+    })
+    : h('span', { class: 'log-day-toggle-spacer' }));
+}
+
+function dayLogCard(db, hobby) {
+  const today = todayKey();
+  const adjustments = hijriAdjustments();
+  let from = db.challengeStart || hobby.startDate || today;
+  if (!from || from > today) from = today;
+  // Max 400 rows, keeping the most recent ones when the range is longer.
+  if (diffDays(from, today) + 1 > MAX_LOG_ROWS) from = addDays(today, -(MAX_LOG_ROWS - 1));
+
+  const keys = [];
+  for (let key = today; key >= from; key = addDays(key, -1)) keys.push(key);
+
+  let logged = 0;
+  let missed = 0;
+  const rows = keys.map((key) => {
+    const status = dayLogStatus(db, hobby, key);
+    if (status.statusText === 'logged') logged += 1;
+    else if (status.statusText === 'missed') missed += 1;
+    return dayLogRow(db, hobby, key, adjustments);
+  });
+  const summary = `Logged ${logged} · Missed ${missed} · from ${gregorianDateLabel(from)}`;
+
+  return h('div', { class: 'card log-days-card' },
+    h('div', { class: 'card-head log-days-head' },
+      h('div', { class: 'card-title', text: 'Day log' }),
+      h('div', { class: 'log-day-summary', text: summary })),
+    rows.length
+      ? h('div', { class: 'log-day-list' }, rows)
+      : h('div', { class: 'empty', text: 'No days to show yet.' }));
 }
 
 export function detailScreen(id) {
@@ -89,7 +165,6 @@ export function detailScreen(id) {
   }
   const key = todayKey();
   const stats = hobbyStats(db, hobby);
-  const rows = historyRows(db, hobby);
 
   const node = h('div', null,
     header({
@@ -110,15 +185,7 @@ export function detailScreen(id) {
     h('div', { style: { height: '10px' } }),
     hobbyCard(db, hobby, key, { context: 'day' }),
     h('div', { style: { height: '10px' } }),
-    h('div', { class: 'card' },
-      h('div', { class: 'card-head' }, h('div', { class: 'card-title', text: 'History' })),
-      rows.length
-        ? h('div', { style: { marginTop: '4px' } }, rows.map((row) => h('div', { class: 'history-row' },
-          h('span', { class: 'history-date', text: shortDateLabel(row.date) }),
-          h('span', { class: 'history-text', text: row.text }),
-          h('span', { class: `badge ${row.badge[1]}`, text: row.badge[0] }))))
-        : h('div', { class: 'empty', text: 'No entries yet.' }),
-    ),
+    dayLogCard(db, hobby),
     h('div', { style: { height: '6px' } }),
     h('button', {
       class: 'btn btn-danger btn-block',

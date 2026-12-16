@@ -13,10 +13,13 @@ import {
   BACKUP_REASONS, backupHash, createBackupVersionId, domainRecordCount,
   planLocalBackupDeletion, selectRetainedLocalBackups, snapshotBytes,
   inheritTicketAttachments,
+  TARGET_ITEM_NAME_MAX, normaliseTargetItems,
+  normaliseTicketNumbers, sanitiseHobbyStartDate, sanitiseTicketPrefix,
 } from './snapshot.js';
 import { attachmentsToWire } from './attachments.js';
 import { todayKey } from './dates.js';
 import { TYPES, clampHobbyWeight } from './logic.js';
+import { hijriAdjustmentsToWire, parseHijriAdjustments } from './hijri.js';
 
 const listeners = new Set();
 const DOMAIN_LIST = [DOMAINS.HOBBY, DOMAINS.MANAGEMENT];
@@ -317,6 +320,8 @@ function copyDomain(dst, src, domain) {
     dst.challengeStartUpdatedAt = src.challengeStartUpdatedAt;
     dst.quote = src.quote;
     dst.quoteUpdatedAt = src.quoteUpdatedAt;
+    dst.hijriAdjustments = src.hijriAdjustments;
+    dst.hijriAdjustmentsUpdatedAt = src.hijriAdjustmentsUpdatedAt;
   } else {
     dst.projects = src.projects;
     dst.tickets = src.tickets;
@@ -346,6 +351,8 @@ function sanitiseManagement(db) {
     if (project.doneStatusId != null && !project.statuses.some((s) => s.id === project.doneStatusId)) {
       project.doneStatusId = null;
     }
+    // v15: the synced ticket prefix is always sanitised/trimmed.
+    project.ticketPrefix = sanitiseTicketPrefix(project.ticketPrefix);
   }
 }
 
@@ -665,6 +672,9 @@ export function nextId() {
 
 function mutate(fn, domain = DOMAINS.HOBBY) {
   fn(store.db);
+  // v15: every management mutation may create/move tickets — keep the
+  // deterministic display numbers (idempotent, cheap).
+  if (domain === DOMAINS.MANAGEMENT) normaliseTicketNumbers(store.db);
   reindex(store.db);
   store.markDirty(domain);
 }
@@ -683,6 +693,8 @@ export function blankHobbyDraft(overrides = {}) {
     days: [1, 2, 3, 4, 5],
     specificDates: [],
     specificRepeat: 'OFF',
+    // v15 §5: a new hobby counts from today unless the form picks another day.
+    startDate: todayKey(),
     reminderMinutes: null,
     endTimeMinutes: null,
     preReminderMinutes: 10,
@@ -718,6 +730,8 @@ function normaliseHobbyDraft(draft) {
     days: type === TYPES.OCCASIONAL ? [] : [...(draft.days || [])].sort((a, b) => a - b),
     specificDates: [...(draft.specificDates || [])].sort(),
     specificRepeat: draft.specificDates?.length ? (draft.specificRepeat || 'OFF') : 'OFF',
+    // v15 §5: invalid/legacy values migrate to the documented default.
+    startDate: sanitiseHobbyStartDate(draft.startDate),
     reminderMinutes: draft.reminderMinutes == null ? null : Number(draft.reminderMinutes),
     endTimeMinutes: draft.reminderMinutes != null && draft.endTimeMinutes != null ? Number(draft.endTimeMinutes) : null,
     preReminderMinutes: Math.min(1440, Math.max(0, Number(draft.preReminderMinutes) || 0)),
@@ -734,7 +748,12 @@ function normaliseHobbyDraft(draft) {
 }
 
 export function saveHobby(id, draft) {
-  const clean = normaliseHobbyDraft(draft);
+  const existingHobby = id == null ? null : store.db.hobbiesById.get(Number(id));
+  // v15 §5: an edit that does not carry a start date keeps the stored one.
+  const startDate = draft?.startDate == null && existingHobby
+    ? existingHobby.startDate
+    : draft?.startDate;
+  const clean = normaliseHobbyDraft({ ...draft, startDate });
   if (!clean.name) return null;
   let savedId = id == null ? null : Number(id);
   mutate((db) => {
@@ -936,22 +955,46 @@ function finiteNumber(value, fallback) {
   return Number.isFinite(n) ? n : null;
 }
 
+/**
+ * v15 §7: target goals are nullable. `null`/''/`0`/negative mean "no numeric
+ * goal"; a non-numeric value is invalid (the draft is rejected).
+ */
+function parseTargetGoalDraft(value) {
+  if (value == null || value === '') return { ok: true, value: null };
+  const n = Number(value);
+  if (!Number.isFinite(n)) return { ok: false, value: null };
+  return { ok: true, value: n > 0 ? n : null };
+}
+
+/**
+ * `value` invariant for itemised targets (Android `Targets.itemsValue`):
+ * `baseline + Σ items.amount`. Item amounts are always positive, so the value
+ * can never drop below the baseline (which is >= 0 for real targets).
+ */
+function targetItemsValue(baseline, items) {
+  return (Number(baseline) || 0)
+    + normaliseTargetItems(items).reduce((sum, item) => sum + (Number(item.amount) || 0), 0);
+}
+
 function normaliseTargetDraft(draft = {}) {
   const name = String(draft.name ?? '').trim();
   if (!name || name.length > TARGET_NAME_MAX) return null;
-  const goal = finiteNumber(draft.target, 0);
+  const goal = parseTargetGoalDraft(draft.target);
+  if (!goal.ok) return null;
   const value = finiteNumber(draft.value, 0);
   const baseline = finiteNumber(draft.baseline, 0);
-  if (goal == null || value == null || baseline == null) return null;
+  if (value == null || baseline == null) return null;
   const icon = String(draft.icon ?? '').trim();
   return {
     name,
     icon: (icon || TARGET_DEFAULT_ICON).slice(0, 8),
     unit: String(draft.unit ?? '').trim().slice(0, TARGET_UNIT_MAX),
-    target: goal,
+    target: goal.value,
     value,
     baseline,
     direction: String(draft.direction || 'UP').toUpperCase() === 'DOWN' ? 'DOWN' : 'UP',
+    itemMode: Boolean(draft.itemMode),
+    items: normaliseTargetItems(draft.items),
   };
 }
 
@@ -960,9 +1003,13 @@ export function createTarget(draft = {}) {
   // V13 fix: a new target starts with its current value equal to the starting
   // value, so the progress bar starts at 0% (the goal is an absolute value such
   // as 80 kg, never 0) instead of the target being instantly "done" at 0%.
+  const initialItems = draft.itemMode ? normaliseTargetItems(draft.items) : [];
+  const startValue = initialItems.length
+    ? targetItemsValue(draft.baseline, initialItems)
+    : (draft.baseline ?? 0);
   const withStartValue = {
     ...draft,
-    value: draft.value == null || draft.value === '' ? draft.baseline : draft.value,
+    value: draft.value == null || draft.value === '' ? startValue : draft.value,
   };
   const clean = normaliseTargetDraft(withStartValue);
   if (!clean) return -1;
@@ -993,6 +1040,11 @@ export function updateTarget(id, patch = {}) {
     const live = db.targetsById.get(Number(id));
     if (!live) return;
     Object.assign(live, clean, { updatedAt: timestamp() });
+    // v15 §7 / Android `AppRepository.updateTarget`: with itemMode on and
+    // entries present, `value` is always baseline + Σ items.
+    if (live.itemMode && (live.items || []).length) {
+      live.value = targetItemsValue(live.baseline, live.items);
+    }
   });
   return true;
 }
@@ -1008,6 +1060,89 @@ export function setTargetValue(id, value) {
     const live = db.targetsById.get(Number(id));
     if (!live) return;
     live.value = n;
+    live.updatedAt = timestamp();
+  });
+  return true;
+}
+
+/**
+ * v15 §7: append one itemised entry (name trimmed, <= 80 chars; amount finite
+ * and > 0). Turns itemMode on, recomputes `value = baseline + Σ items.amount`
+ * and bumps `updatedAt` for LWW. Returns the new item id, or -1 when the
+ * target/name/amount is invalid. Mirrors Android `AppRepository.addTargetItem`.
+ */
+export function addTargetItem(targetId, { name, amount } = {}) {
+  const id = Number(targetId);
+  const target = store.db.targetsById.get(id);
+  if (!target) return -1;
+  const itemName = String(name ?? '').trim();
+  const itemAmount = Number(amount);
+  // Same validation as Android `AppRepository.addTargetItem`: non-blank name of
+  // at most 80 chars (rejected, not truncated) and a finite positive amount.
+  if (!itemName || itemName.length > TARGET_ITEM_NAME_MAX) return -1;
+  if (!Number.isFinite(itemAmount) || itemAmount <= 0) return -1;
+  let itemId = -1;
+  mutate((db) => {
+    const live = db.targetsById.get(id);
+    if (!live) return;
+    itemId = nextId();
+    const items = normaliseTargetItems([
+      ...(live.items || []),
+      { id: itemId, name: itemName, amount: itemAmount, at: Date.now() },
+    ]);
+    live.items = items;
+    // Android `Targets.withAddedItem`: adding an item turns itemised mode on.
+    live.itemMode = true;
+    live.value = targetItemsValue(live.baseline, items);
+    live.updatedAt = timestamp();
+  });
+  return itemId;
+}
+
+/**
+ * v15 §7: remove one itemised entry and recompute `value` (baseline + Σ).
+ * Returns false when the target or item is unknown.
+ */
+export function removeTargetItem(targetId, itemId) {
+  const id = Number(targetId);
+  const item = Number(itemId);
+  const target = store.db.targetsById.get(id);
+  if (!target || !(target.items || []).some((entry) => entry.id === item)) return false;
+  mutate((db) => {
+    const live = db.targetsById.get(id);
+    if (!live) return;
+    live.items = (live.items || []).filter((entry) => entry.id !== item);
+    live.value = targetItemsValue(live.baseline, live.items);
+    live.updatedAt = timestamp();
+  });
+  return true;
+}
+
+/**
+ * V15.2 §7: edit one itemised entry (name trimmed, <= 80 chars; amount finite
+ * and > 0), keeping its id and `at` (so the (at, id) order is stable), turning
+ * itemMode on, recomputing `value = baseline + Σ items.amount` and bumping
+ * `updatedAt` for LWW. Returns false when the target/item is unknown or the
+ * input is invalid. Mirrors Android `AppRepository.updateTargetItem`.
+ */
+export function updateTargetItem(targetId, itemId, { name, amount } = {}) {
+  const id = Number(targetId);
+  const item = Number(itemId);
+  const target = store.db.targetsById.get(id);
+  if (!target || !(target.items || []).some((entry) => entry.id === item)) return false;
+  const itemName = String(name ?? '').trim();
+  const itemAmount = Number(amount);
+  if (!itemName || itemName.length > TARGET_ITEM_NAME_MAX) return false;
+  if (!Number.isFinite(itemAmount) || itemAmount <= 0) return false;
+  mutate((db) => {
+    const live = db.targetsById.get(id);
+    if (!live) return;
+    const items = normaliseTargetItems((live.items || []).map((entry) => (entry.id === item
+      ? { ...entry, name: itemName, amount: itemAmount }
+      : entry)));
+    live.items = items;
+    live.itemMode = true;
+    live.value = targetItemsValue(live.baseline, items);
     live.updatedAt = timestamp();
   });
   return true;
@@ -1314,6 +1449,26 @@ export function setChallengeStart(dateKey) {
   });
 }
 
+/**
+ * v15 §1.4/§1.6 (V15.2 first-day model): replace the whole Hijri adjustment
+ * map ("YYYY-MM" -> Gregorian day-1 key; JSON string, plain object or Map,
+ * legacy 29/30 month lengths are converted on parse). Stored canonical (sorted
+ * keys, '' when empty) and synced with a fresh timestamp so the newest map
+ * wins the scalar merge. Setting an empty map is a real reset.
+ */
+export function setHijriAdjustments(raw) {
+  const canonical = hijriAdjustmentsToWire(raw);
+  mutate((db) => {
+    db.hijriAdjustments = canonical;
+    db.hijriAdjustmentsUpdatedAt = Date.now();
+  });
+}
+
+/** Parsed Hijri first-day overrides: `Map<'YYYY-MM', 'YYYY-MM-DD'>` (empty when unset). */
+export function hijriAdjustments() {
+  return parseHijriAdjustments(store.db.hijriAdjustments);
+}
+
 /** Keep hobbies, clear logs / streaks / ratings / comments (phone parity). */
 export function resetTracking() {
   saveLocalBackupBeforeChange(DOMAINS.HOBBY, 'pre_clear');
@@ -1477,6 +1632,24 @@ function nextOrderForStatus(db, projectId, statusId) {
   return tickets.reduce((max, t) => Math.max(max, t.order), -1) + 1;
 }
 
+/** Next display number for a new ticket in a project (never reuses numbers). */
+function nextTicketNumberFor(db, projectId) {
+  return db.tickets
+    .filter((t) => t.projectId === Number(projectId))
+    .reduce((max, t) => Math.max(max, Number(t.number) || 0), 0) + 1;
+}
+
+/**
+ * v15 §2.1 display label: `PREFIX-12`, `#12`, or `#—` for an unassigned
+ * (transient, `number == 0`) ticket.
+ */
+export function ticketLabel(project, ticket) {
+  const number = Math.max(0, Math.round(Number(ticket?.number) || 0));
+  if (number <= 0) return '#—';
+  const prefix = sanitiseTicketPrefix(project?.ticketPrefix);
+  return prefix ? `${prefix}-${number}` : `#${number}`;
+}
+
 function nextRowOrder(db, noteId) {
   const rows = db.noteRows.filter((r) => r.noteId === noteId);
   return rows.reduce((max, r) => Math.max(max, r.order), -1) + 1;
@@ -1529,6 +1702,7 @@ export function createProject(draft = {}) {
       noteId,
       archived: false,
       pinned: Boolean(draft.pinned),
+      ticketPrefix: sanitiseTicketPrefix(draft.ticketPrefix),
       createdAt: at,
       updatedAt: at,
     };
@@ -1562,6 +1736,7 @@ export function updateProject(id, patch = {}) {
     }
     if (patch.description != null) project.description = String(patch.description).trim();
     if (patch.color) project.color = patch.color;
+    if (patch.ticketPrefix != null) project.ticketPrefix = sanitiseTicketPrefix(patch.ticketPrefix);
     if (patch.archived != null) project.archived = Boolean(patch.archived);
     if (patch.pinned != null) project.pinned = Boolean(patch.pinned);
     if (Array.isArray(patch.statuses) && patch.statuses.length) {
@@ -1656,6 +1831,8 @@ export function createTicket(projectId, draft = {}) {
       labelIds: sanitiseLabelIds(db, draft.labelIds),
       // v14: metadata only (bytes live in Firestore att_* docs, never here).
       attachments: attachmentsToWire(draft.attachments),
+      // v15 §2.2: display identity inside the project, max + 1.
+      number: nextTicketNumberFor(db, project.id),
       createdAt: at,
       updatedAt: at,
     };
@@ -1853,6 +2030,8 @@ export function moveTicketToProject(ticketId, targetProjectId, targetStatusId = 
       (t) => t.id !== ticket.id && t.projectId === target.id && t.statusId === ticket.statusId,
     );
     ticket.order = column.reduce((max, t) => Math.max(max, t.order), -1) + 1;
+    // v15 §2.2: a moved ticket gets a fresh display number in its new project.
+    ticket.number = nextTicketNumberFor(db, target.id);
     ticket.updatedAt = at;
 
     let row = ticket.noteRowId ? db.noteRows.find((r) => r.id === ticket.noteRowId) : null;
@@ -2600,6 +2779,8 @@ export function importHobbiesData(data) {
     db.challengeStartUpdatedAt = parsed.challengeStartUpdatedAt;
     db.quote = parsed.quote || '';
     db.quoteUpdatedAt = parsed.quoteUpdatedAt || 0;
+    db.hijriAdjustments = parsed.hijriAdjustments;
+    db.hijriAdjustmentsUpdatedAt = parsed.hijriAdjustmentsUpdatedAt;
   });
 }
 

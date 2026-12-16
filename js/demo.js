@@ -14,6 +14,9 @@ function dt(daysAgo, hour = 8, minute = 0) {
 function buildDemoSnapshot() {
   const today = todayKey();
   const start = addDays(today, -37);
+  // v15: one hobby only starts a few days after the challenge, so the day list
+  // has "before the hobby start date" rows (optional, loggable, no expectation).
+  const lateHobbyStart = addDays(start, 4);
 
   const hobbies = [
     {
@@ -22,7 +25,7 @@ function buildDemoSnapshot() {
       days: 'MONDAY,TUESDAY,WEDNESDAY,THURSDAY,FRIDAY',
       specificDates: '', specificDatesRepeat: 'OFF',
       reminderMinutes: 450, endTimeMinutes: 495, preReminderMinutes: 10,
-      sortOrder: 0, createdAt: dt(80).valueOf(),
+      sortOrder: 0, createdAt: dt(80).valueOf(), startDate: start,
       allowMultipleSessions: false, alsoOccasional: false,
       showCalendarStreak: true, showChallengeStreak: true, showCounter: true,
     },
@@ -31,7 +34,7 @@ function buildDemoSnapshot() {
       measurements: [{ unit: 'MINUTES', customUnit: '', target: -1 }],
       days: 'MONDAY,WEDNESDAY,FRIDAY', specificDates: '', specificDatesRepeat: 'OFF',
       reminderMinutes: 1230, endTimeMinutes: -1, preReminderMinutes: 10,
-      sortOrder: 1, createdAt: dt(80).valueOf(),
+      sortOrder: 1, createdAt: dt(80).valueOf(), startDate: lateHobbyStart,
       allowMultipleSessions: false, alsoOccasional: false,
       showCalendarStreak: false, showChallengeStreak: true, showCounter: true,
       cancellable: true,
@@ -42,7 +45,7 @@ function buildDemoSnapshot() {
       days: 'MONDAY,TUESDAY,WEDNESDAY,THURSDAY,FRIDAY,SATURDAY,SUNDAY',
       specificDates: '', specificDatesRepeat: 'OFF',
       reminderMinutes: 300, endTimeMinutes: -1, preReminderMinutes: 5,
-      sortOrder: 2, createdAt: dt(80).valueOf(),
+      sortOrder: 2, createdAt: dt(80).valueOf(), startDate: start,
       allowMultipleSessions: false, alsoOccasional: false,
       showCalendarStreak: false, showChallengeStreak: true, showCounter: true,
     },
@@ -51,7 +54,7 @@ function buildDemoSnapshot() {
       measurements: [{ unit: 'MINUTES', customUnit: '', target: -1 }],
       days: '', specificDates: '', specificDatesRepeat: 'OFF',
       reminderMinutes: -1, endTimeMinutes: -1, preReminderMinutes: 10,
-      sortOrder: 3, createdAt: dt(40).valueOf(),
+      sortOrder: 3, createdAt: dt(40).valueOf(), startDate: start,
       allowMultipleSessions: true, alsoOccasional: false,
       showCalendarStreak: true, showChallengeStreak: false, showCounter: false,
     },
@@ -60,7 +63,7 @@ function buildDemoSnapshot() {
       measurements: [{ unit: 'MINUTES', customUnit: '', target: -1 }],
       days: 'TUESDAY,THURSDAY', specificDates: '2026-12-13', specificDatesRepeat: 'MONTHLY',
       reminderMinutes: 1290, endTimeMinutes: -1, preReminderMinutes: 10,
-      sortOrder: 4, createdAt: dt(60).valueOf(),
+      sortOrder: 4, createdAt: dt(60).valueOf(), startDate: start,
       allowMultipleSessions: false, alsoOccasional: true,
       showCalendarStreak: false, showChallengeStreak: true, showCounter: true,
     },
@@ -72,7 +75,7 @@ function buildDemoSnapshot() {
       days: 'MONDAY,TUESDAY,WEDNESDAY,THURSDAY,FRIDAY,SATURDAY,SUNDAY',
       specificDates: '', specificDatesRepeat: 'OFF',
       reminderMinutes: 1170, endTimeMinutes: -1, preReminderMinutes: 10,
-      sortOrder: 5, createdAt: dt(30).valueOf(),
+      sortOrder: 5, createdAt: dt(30).valueOf(), startDate: addDays(start, 30),
       allowMultipleSessions: false, alsoOccasional: false,
       showCalendarStreak: true, showChallengeStreak: true, showCounter: true,
       cancellable: true,
@@ -179,6 +182,17 @@ function buildDemoSnapshot() {
       target: 78, value: 82.4, baseline: 86, direction: 'DOWN', sortOrder: 1,
       createdAt: dt(20).valueOf(), updatedAt: dt(2).valueOf(),
     },
+    // v15 §7: no numeric goal, only itemised tracking (target = -1 on the wire).
+    {
+      id: 9602, name: 'Spending', icon: '💸', unit: 'MAD',
+      target: -1, value: 105, baseline: 0, direction: 'UP', sortOrder: 2,
+      itemMode: true,
+      items: [
+        { id: 96020, name: 'Coffee', amount: 25, at: dt(3).valueOf() },
+        { id: 96021, name: 'Taxi', amount: 80, at: dt(1).valueOf() },
+      ],
+      createdAt: dt(15).valueOf(), updatedAt: dt(1).valueOf(),
+    },
   ];
 
 
@@ -207,6 +221,7 @@ function buildDemoSnapshot() {
       color: '#2563EB',
       statuses: [{ id: 9001, name: 'Todo' }, { id: 9002, name: 'In progress' }, { id: 9003, name: 'Dev' }, { id: 9004, name: 'Prod' }],
       defaultStatusId: 9001, doneStatusId: 9004, noteId: 9100, archived: false, pinned: false,
+      ticketPrefix: '90d',
       createdAt: dt(40).valueOf(), updatedAt: dt(0, 9).valueOf(),
     },
     {
@@ -214,19 +229,43 @@ function buildDemoSnapshot() {
       color: '#16A34A',
       statuses: [{ id: 9011, name: 'Todo' }, { id: 9012, name: 'Doing' }, { id: 9013, name: 'Shipped' }],
       defaultStatusId: 9011, doneStatusId: 9013, noteId: 9110, archived: false, pinned: true,
+      ticketPrefix: 'garden',
       createdAt: dt(20).valueOf(), updatedAt: dt(2).valueOf(),
     },
   ];
 
   const tickets = [
-    { id: 9200, projectId: 9000, title: 'Add Projects board', description: 'Kanban with editable statuses.\n\n- columns per status\n- add/edit/move tickets\n- default status for new tickets', statusId: 9003, order: 0, done: false, noteRowId: 9300, priority: 3, labelIds: [9400], attachments: demoAttachmentMetadata(), createdAt: dt(12).valueOf(), updatedAt: dt(1).valueOf() },
-    { id: 9201, projectId: 9000, title: 'Notes ↔ tickets mirroring', description: 'Checklist rows become project tickets and stay linked both ways.\nChecking a row marks the ticket done; editing either side mirrors the title.', statusId: 9002, order: 0, done: false, noteRowId: 9301, priority: 3, labelIds: [9400, 9401], createdAt: dt(10).valueOf(), updatedAt: dt(2).valueOf() },
-    { id: 9202, projectId: 9000, title: 'Security hardening', description: 'CSP + Firebase rules + API key restrictions.\nDone: meta CSP, firestore.rules, sha256 on releases.', statusId: 9004, order: 0, done: true, noteRowId: 9302, priority: 2, labelIds: [9402], createdAt: dt(30).valueOf(), updatedAt: dt(3).valueOf() },
-    { id: 9203, projectId: 9000, title: 'Sync V2 transactions', description: 'Instant two-way sync', statusId: 9004, order: 1, done: true, noteRowId: 9303, priority: 2, labelIds: [9402], createdAt: dt(26).valueOf(), updatedAt: dt(4).valueOf() },
-    { id: 9204, projectId: 9000, title: 'Offline retry banner', statusId: 9001, order: 0, done: false, noteRowId: 9304, priority: 1, labelIds: [9403], createdAt: dt(2).valueOf(), updatedAt: dt(1).valueOf() },
-    { id: 9205, projectId: 9000, title: 'Write migration notes', statusId: 9001, order: 1, done: false, noteRowId: 9305, priority: 0, labelIds: [9407], createdAt: dt(2).valueOf(), updatedAt: dt(2).valueOf() },
-    { id: 9210, projectId: 9010, title: 'Sensor calibration', description: 'Soil moisture probes:\n- calibrate dry/wet thresholds\n- test battery life', statusId: 9012, order: 0, done: false, noteRowId: 9310, priority: 2, labelIds: [9402, 9403], createdAt: dt(8).valueOf(), updatedAt: dt(1).valueOf() },
-    { id: 9211, projectId: 9010, title: 'Watering schedule', statusId: 9011, order: 0, done: false, noteRowId: 9311, priority: 1, labelIds: [9404], createdAt: dt(6).valueOf(), updatedAt: dt(2).valueOf() },
+    { id: 9200, number: 3, projectId: 9000, title: 'Add Projects board', description: 'Kanban with editable statuses.\n\n- columns per status\n- add/edit/move tickets\n- default status for new tickets', statusId: 9003, order: 0, done: false, noteRowId: 9300, priority: 3, labelIds: [9400], attachments: demoAttachmentMetadata(), createdAt: dt(12).valueOf(), updatedAt: dt(1).valueOf() },
+    { id: 9201, number: 4, projectId: 9000, title: 'Notes ↔ tickets mirroring', description: 'Checklist rows become project tickets and stay linked both ways.\nChecking a row marks the ticket done; editing either side mirrors the title.', statusId: 9002, order: 0, done: false, noteRowId: 9301, priority: 3, labelIds: [9400, 9401], createdAt: dt(10).valueOf(), updatedAt: dt(2).valueOf() },
+    { id: 9202, number: 1, projectId: 9000, title: 'Security hardening', description: 'CSP + Firebase rules + API key restrictions.\nDone: meta CSP, firestore.rules, sha256 on releases.', statusId: 9004, order: 0, done: true, noteRowId: 9302, priority: 2, labelIds: [9402], createdAt: dt(30).valueOf(), updatedAt: dt(3).valueOf() },
+    { id: 9203, number: 2, projectId: 9000, title: 'Sync V2 transactions', description: 'Instant two-way sync', statusId: 9004, order: 1, done: true, noteRowId: 9303, priority: 2, labelIds: [9402], createdAt: dt(26).valueOf(), updatedAt: dt(4).valueOf() },
+    { id: 9204, number: 5, projectId: 9000, title: 'Offline retry banner', statusId: 9001, order: 0, done: false, noteRowId: 9304, priority: 1, labelIds: [9403], createdAt: dt(2).valueOf(), updatedAt: dt(1).valueOf() },
+    { id: 9205, number: 6, projectId: 9000, title: 'Write migration notes', statusId: 9001, order: 1, done: false, noteRowId: 9305, priority: 0, labelIds: [9407], createdAt: dt(2).valueOf(), updatedAt: dt(2).valueOf() },
+    { id: 9210, number: 1, projectId: 9010, title: 'Sensor calibration', description: 'Soil moisture probes:\n- calibrate dry/wet thresholds\n- test battery life', statusId: 9012, order: 0, done: false, noteRowId: 9310, priority: 2, labelIds: [9402, 9403], createdAt: dt(8).valueOf(), updatedAt: dt(1).valueOf() },
+    { id: 9211, number: 2, projectId: 9010, title: 'Watering schedule', statusId: 9011, order: 0, done: false, noteRowId: 9311, priority: 1, labelIds: [9404], createdAt: dt(6).valueOf(), updatedAt: dt(2).valueOf() },
+    // v15.2 §11: 18 backlog tickets in 9000's Todo column (on top of 9204/9205)
+    // so the board column scrolls immediately in demo mode. They have no
+    // mirrored note row (noteRowId -1) and older timestamps, so project 9000
+    // stays the most recently active project.
+    ...Array.from({ length: 18 }, (_, index) => {
+      const n = index + 1;
+      return {
+        id: 9299 + n,
+        number: 6 + n,
+        projectId: 9000,
+        title: `Backlog item ${n}`,
+        description: index % 4 === 0 ? 'Placeholder backlog entry for the demo board.\n\n- detail one\n- detail two' : '',
+        statusId: 9001,
+        order: 1 + n,
+        done: false,
+        noteRowId: -1,
+        priority: index % 5 === 0 ? 1 : 0,
+        labelIds: index % 3 === 0 ? [9407] : [],
+        attachments: [],
+        createdAt: dt(4 + (index % 9)).valueOf(),
+        updatedAt: dt(3 + (index % 8)).valueOf(),
+      };
+    }),
   ];
 
   const notes = [
@@ -258,13 +297,17 @@ function buildDemoSnapshot() {
   ];
 
   return {
-    schemaVersion: 14,
+    schemaVersion: 15,
     updatedAt: Date.now() - 1000 * 60 * 7,
     isMain: true,
     challengeStart: start,
     challengeStartUpdatedAt: dt(38).valueOf(),
     quote: 'Small steps, every day.',
     quoteUpdatedAt: dt(2).valueOf(),
+    // v15.2 §1.1/§11: one first-day override (1 Muharram 1449 = Jun 7, 2027),
+    // far enough ahead that today still reads "2 Rajab 1448".
+    hijriAdjustments: JSON.stringify({ '1449-01': '2027-06-07' }),
+    hijriAdjustmentsUpdatedAt: dt(2).valueOf(),
     hobbies,
     subtasks,
     logs,

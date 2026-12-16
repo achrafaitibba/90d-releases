@@ -5,7 +5,8 @@ import { icon } from '../icons.js';
 import { datetimeLabel, relativeTime } from '../dates.js';
 import { header, labelChip, labelChips, priorityBadge } from '../components.js';
 import {
-  noteProgress, reorderTicket, setProjectPinned, store, ticketMatchesFilters, ticketsForStatus,
+  noteProgress, reorderTicket, setProjectPinned, store, ticketLabel, ticketMatchesFilters,
+  ticketsForStatus,
 } from '../store.js';
 import { openLabelsManager, openProjectEditor, openTicketEditor } from '../project-dialogs.js';
 import { inlineTicketAttachments } from '../ticket-attachment-view.js';
@@ -135,7 +136,11 @@ function scheduleDragFrame(p) {
     if (press !== p) return;
     positionGhost(p);
     updateDropTarget(p);
-    if (autoScrollBoard(p)) scheduleDragFrame(p);
+    // §9: both the horizontal board and the nearest column's ticket list can
+    // auto-scroll while dragging (evaluate both, never short-circuit).
+    const scrolledBoard = autoScrollBoard(p);
+    const scrolledColumn = autoScrollTickets(p);
+    if (scrolledBoard || scrolledColumn) scheduleDragFrame(p);
   });
 }
 
@@ -200,6 +205,23 @@ function autoScrollBoard(p) {
   const before = board.scrollLeft;
   board.scrollLeft = before + speed;
   return board.scrollLeft !== before;
+}
+
+/** v15 §9: scroll the hovered column's ticket list when dragging near its top/bottom. */
+function autoScrollTickets(p) {
+  const wrap = p.targetColumn?.querySelector?.('.board-tickets') || null;
+  if (!wrap || wrap.scrollHeight <= wrap.clientHeight + 1) return false;
+  const rect = wrap.getBoundingClientRect();
+  let speed = 0;
+  if (p.y < rect.top + EDGE_SCROLL) {
+    speed = -EDGE_SCROLL_SPEED * Math.min(1, (rect.top + EDGE_SCROLL - p.y) / EDGE_SCROLL);
+  } else if (p.y > rect.bottom - EDGE_SCROLL) {
+    speed = EDGE_SCROLL_SPEED * Math.min(1, (p.y - (rect.bottom - EDGE_SCROLL)) / EDGE_SCROLL);
+  }
+  if (!speed) return false;
+  const before = wrap.scrollTop;
+  wrap.scrollTop = before + speed;
+  return wrap.scrollTop !== before;
 }
 
 function onCardPointerUp(e) {
@@ -346,7 +368,7 @@ function labelFilterBar() {
       : null);
 }
 
-function ticketCard(ticket) {
+function ticketCard(project, ticket) {
   const hasDescription = Boolean((ticket.description || '').trim());
   const chips = labelChips(ticket.labelIds);
   // v14 A: image/file attachments render inside the expanded Details only and
@@ -381,6 +403,9 @@ function ticketCard(ticket) {
     onclick: () => openTicketEditor({ ticket, projectId: ticket.projectId }),
     onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') openTicketEditor({ ticket, projectId: ticket.projectId }); },
   },
+  // v15 §2.3: the human-readable ticket number sits on top of the card, before
+  // the priority badge and the title.
+  h('div', { class: 'ticket-number', title: 'Ticket number', text: ticketLabel(project, ticket) }),
   h('div', { class: 'ticket-title-row' },
     priorityBadge(ticket.priority),
     h('span', { class: 'ticket-title', text: ticket.title }),
@@ -418,15 +443,17 @@ function statusColumn(project, status, isDefault) {
         title: 'Moving a ticket into this column marks it done',
         text: '✓ done',
       }) : null),
+    // v15 §9: the ticket list is the bounded scrolling area; the head and the
+    // Add button stay visible around it.
     h('div', { class: 'board-tickets' },
       tickets.length
-        ? tickets.map((ticket) => ticketCard(ticket))
-        : h('div', { class: 'board-empty', text: 'No tickets' }),
-      h('button', {
-        class: 'board-add',
-        text: '+ Add ticket',
-        onclick: () => openTicketEditor({ projectId: project.id, defaultStatusId: status.id }),
-      })),
+        ? tickets.map((ticket) => ticketCard(project, ticket))
+        : h('div', { class: 'board-empty', text: 'No tickets' })),
+    h('button', {
+      class: 'board-add',
+      text: '+ Add ticket',
+      onclick: () => openTicketEditor({ projectId: project.id, defaultStatusId: status.id }),
+    }),
   );
 }
 

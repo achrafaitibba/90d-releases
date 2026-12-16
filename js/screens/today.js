@@ -3,6 +3,7 @@
 import { h, dialog, requestRender, toast } from '../dom.js';
 import { icon } from '../icons.js';
 import { fullDateLabel, todayKey, addDays, minutesToLabel } from '../dates.js';
+import { hijriShortLabel } from '../hijri.js';
 import {
   TYPES, RATING_LABELS, achievementStats, computeSummary, customTodosFor, doneSubtaskIds, effectiveTimes,
   isDone, isHobbyCanceled, isTodoCanceled, reviewFor, scheduledOn, showsOn, subtasksOf, todosFor,
@@ -12,7 +13,8 @@ import {
   sectionHead, stars, summaryCard, syncPillSlot,
 } from '../components.js';
 import {
-  setCompleted, setQuote, setRating, setTodoCanceled, store, toggleCheck, toggleSubtask, toggleTodo,
+  hijriAdjustments, setCompleted, setQuote, setRating, setTodoCanceled, store, toggleCheck,
+  toggleSubtask, toggleTodo,
 } from '../store.js';
 import { openHobbyTimeDialog, openCommonSelectionDialog } from '../day-dialogs.js';
 import { openTaskEditor } from '../screens/task-editor.js';
@@ -446,7 +448,8 @@ export function todayScreen() {
   const node = h('div', null,
     header({
       titleNode: quoteTitleNode(db),
-      sub: fullDateLabel(key),
+      // v15.2 §1.5: Today has no date button; the dual date lives on the sub line.
+      sub: `${fullDateLabel(key)} · ${hijriShortLabel(key, hijriAdjustments())}`,
       challenge: challengeHeading(db),
       right: [
         syncPillSlot(),

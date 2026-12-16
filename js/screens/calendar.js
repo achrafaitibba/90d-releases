@@ -6,7 +6,9 @@ import { monthCells, monthTitle, todayKey, parseKey, fullDateLabel, DAY_NAMES_SH
 import { header } from '../components.js';
 import { dayDetail } from '../dayview.js';
 import { achievementStats, isDayComplete, reviewFor } from '../logic.js';
-import { store } from '../store.js';
+import { hijriAdjustments, store } from '../store.js';
+import { hijriDataAttr, hijriDayMonthLabel } from '../date-picker.js';
+import { hijriFromKey, hijriRangeLabel } from '../hijri.js';
 
 const state = {
   year: new Date().getFullYear(),
@@ -82,6 +84,13 @@ function achievementsCard(db, key) {
 function calendarCard(db) {
   const cells = monthCells(state.year, state.month);
   const today = todayKey();
+  // v15 §1.5: parse the user's Hijri overrides once per render; the grid keys
+  // and every stored date stay Gregorian.
+  const adjustments = hijriAdjustments();
+  const present = cells.filter(Boolean);
+  const rangeLabel = present.length
+    ? hijriRangeLabel(present[0], present[present.length - 1], adjustments)
+    : '';
   const weekdayRow = h('div', { class: 'cal-weekdays' }, [0, 1, 2, 3, 4, 5, 6].map((i) => h('div', { class: 'cal-weekday', text: DAY_NAMES_SHORT[(i + 6) % 7][0] })));
   const grid = h('div', { class: 'cal-grid' }, cells.map((key) => {
     if (!key) return h('div', { class: 'cal-empty' });
@@ -91,22 +100,32 @@ function calendarCard(db) {
     const complete = isDayComplete(db, key);
     return h('button', {
       class: `cal-cell ${selected ? 'selected' : ''} ${key === today ? 'today' : ''} ${complete ? 'complete' : ''}`,
-      'aria-label': fullDateLabel(key),
+      'aria-label': `${fullDateLabel(key)} · ${hijriDayMonthLabel(key, adjustments)}`,
+      'data-hijri': hijriDataAttr(key, adjustments),
       onclick: () => { state.selected = key; requestRender(); },
     },
-    h('span', { text: String(Number(key.slice(8, 10))) }),
+    h('span', { class: 'cal-day-num', text: String(Number(key.slice(8, 10))) }),
+    h('span', { class: 'cal-hijri', 'aria-hidden': 'true', text: hijriDayLabelSafe(key, adjustments) }),
     review.rating > 0 ? h('span', { class: 'cal-dot' }) : null);
   }));
 
   return h('div', { class: 'card' },
     h('div', { class: 'calendar-head' },
-      h('button', { class: 'calendar-month', onclick: openJumpDialog, title: 'Jump to a date', text: monthTitle(state.year, state.month) }),
+      h('div', { class: 'calendar-head-main' },
+        h('button', { class: 'calendar-month', onclick: openJumpDialog, title: 'Jump to a date', text: monthTitle(state.year, state.month) }),
+        rangeLabel ? h('div', { class: 'calendar-hijri-range', text: rangeLabel }) : null),
       h('div', { class: 'calendar-nav' },
         h('button', { class: 'icon-btn', 'aria-label': 'Previous month', onclick: () => shiftMonth(-1), html: icon('chevronLeft', 18).outerHTML }),
         h('button', { class: 'icon-btn', 'aria-label': 'Next month', onclick: () => shiftMonth(1), html: icon('chevronRight', 18).outerHTML }))),
     weekdayRow,
     grid,
   );
+}
+
+// Small Hijri day number for the second grid line (contract §1.5).
+function hijriDayLabelSafe(key, adjustments) {
+  const date = hijriFromKey(key, adjustments);
+  return date.hm ? String(date.hd) : '';
 }
 
 export function calendarScreen() {

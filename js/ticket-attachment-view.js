@@ -6,7 +6,8 @@
 // Images render inline (click = preview overlay with Download); other files are
 // compact name + size rows with a Download button.
 
-import { dialog, h, toast } from './dom.js';
+import { h, toast } from './dom.js';
+import { openImageLightbox } from './image-lightbox.js';
 import { store } from './store.js';
 import { fetchAttachment } from './firebase.js';
 import {
@@ -38,21 +39,20 @@ async function loadDoc(meta) {
   }
 }
 
+/**
+ * v15 §3: image previews now open the shared full-screen lightbox. Kept as a
+ * named function so any caller/test that imported it keeps working.
+ */
 function openImagePreview(meta, doc) {
   const url = attachmentDataUrl(doc);
-  dialog({
-    title: meta.name,
-    wide: true,
-    body: h('div', { class: 'ticket-attachment-preview' },
-      h('img', { class: 'ticket-attachment-preview-img', alt: meta.name, src: url })),
-    actions: [
-      { label: 'Close', kind: 'ghost' },
-      {
-        label: 'Download',
-        kind: 'primary',
-        onClick: () => downloadDoc(doc, meta.name),
-      },
-    ],
+  if (!url) {
+    toast('That attachment could not be read', 'error');
+    return;
+  }
+  openImageLightbox({
+    src: url,
+    name: meta.name,
+    downloadUrl: /^(data:|blob:)/i.test(url) ? url : null,
   });
 }
 

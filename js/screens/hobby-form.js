@@ -3,12 +3,13 @@
 
 import { h, dialog, toast } from '../dom.js';
 import { icon } from '../icons.js';
-import { labelToMinutes, minutesToLabel } from '../dates.js';
+import { labelToMinutes, minutesToLabel, todayKey } from '../dates.js';
+import { dualDateLabel, openDualDatePicker } from '../date-picker.js';
 import {
   TYPES, UNIT_ORDER, unitLabel, WEIGHT_PRESETS, clampHobbyWeight, formatWeight,
 } from '../logic.js';
 import { header } from '../components.js';
-import { blankHobbyDraft, deleteHobby, saveHobby, store } from '../store.js';
+import { blankHobbyDraft, deleteHobby, hijriAdjustments, saveHobby, store } from '../store.js';
 import { goBack, navigate } from '../router.js';
 
 const ICONS = ['🏋️', '📖', '🕌', '✏️', '💼', '🧘', '🚶', '💧', '🌙', '🛌', '🎯', '🎸', '🧠', '🍎', '📚', '🏃'];
@@ -34,6 +35,7 @@ function hobbyToDraft(hobby) {
     days: [...hobby.days],
     specificDates: [...hobby.specificDates],
     specificRepeat: hobby.specificRepeat,
+    startDate: hobby.startDate,
     reminderMinutes: hobby.reminderMinutes,
     endTimeMinutes: hobby.endTimeMinutes,
     preReminderMinutes: hobby.preReminderMinutes,
@@ -279,6 +281,23 @@ export function hobbyFormScreen(rawId) {
       }));
     }
 
+    // START DATE (v15 §5) — counts from this day on; earlier days are optional
+    // and shown in the day screen's Optional group.
+    out.push(field('Start date',
+      h('button', {
+        class: 'form-input dual-date-btn',
+        type: 'button',
+        'data-focus': 'hobbyStartDate',
+        title: 'Pick the start date (Gregorian + Hijri)',
+        text: dualDateLabel(state.startDate || todayKey(), hijriAdjustments()),
+        onclick: () => openDualDatePicker({
+          title: 'Hobby start date',
+          initialKey: state.startDate || todayKey(),
+          onPick: (key) => { state.startDate = key; rerender(); },
+        }),
+      }),
+      'The hobby counts from this day on; earlier days are optional.'));
+
     // SCHEDULE
     if (state.type !== TYPES.OCCASIONAL) {
       out.push(field('Repeat on',
@@ -300,23 +319,26 @@ export function hobbyFormScreen(rawId) {
           'aria-label': 'Remove date',
           onclick: () => { state.specificDates = state.specificDates.filter((d) => d !== dateKey); rerender(); },
         }))));
-      const dateInput = h('input', { class: 'form-input', type: 'date', style: { width: 'auto' } });
+      const addDateButton = h('button', {
+        class: 'btn btn-ghost btn-sm add-specific-date-btn',
+        type: 'button',
+        text: '+ Add date',
+        onclick: () => openDualDatePicker({
+          title: 'Add a specific date',
+          initialKey: todayKey(),
+          onPick: (key) => {
+            if (!state.specificDates.includes(key)) {
+              state.specificDates = [...state.specificDates, key].sort();
+              if (state.days.length) state.days = [];
+            }
+            rerender();
+          },
+        }),
+      });
       out.push(field('Specific dates',
         h('div', null,
           dateRows,
-          h('div', { class: 'row', style: { gap: '8px', marginTop: '6px' } }, dateInput,
-            h('button', {
-              class: 'btn btn-ghost btn-sm',
-              text: '+ Add date',
-              onclick: () => {
-                if (!dateInput.value) { toast('Pick a date first'); return; }
-                if (!state.specificDates.includes(dateInput.value)) {
-                  state.specificDates = [...state.specificDates, dateInput.value].sort();
-                  if (state.days.length) state.days = [];
-                }
-                rerender();
-              },
-            }))),
+          h('div', { class: 'row', style: { gap: '8px', marginTop: '6px' } }, addDateButton)),
         'Optional dates — e.g. fasting on the 13th, 14th and 15th. Adding the first date clears the weekday set.'));
 
       if (state.specificDates.length) {

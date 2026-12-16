@@ -8,8 +8,9 @@ import {
 } from '../logic.js';
 import { emojiTile, header, typeBadge } from '../components.js';
 import {
-  createTarget, deleteTarget, reorderHobbies, resetTarget, setTargetValue, store,
-  targetsSorted, TARGET_NAME_MAX, TARGET_UNIT_MAX, updateTarget,
+  addTargetItem, createTarget, deleteTarget, removeTargetItem, reorderHobbies, resetTarget,
+  setTargetValue, store, targetsSorted, TARGET_NAME_MAX, TARGET_UNIT_MAX, updateTarget,
+  updateTargetItem,
 } from '../store.js';
 import { openLibraryEditor } from '../screens/task-editor.js';
 import { navigate } from '../router.js';
@@ -129,45 +130,258 @@ function targetIconNode(target) {
   return el;
 }
 
+/**
+ * v15.2 §7: itemised entries are managed in a popup — the target card never
+ * renders item rows inline. Rows can be added, edited (✎) and removed (✕);
+ * `value` is always recomputed by the store (`baseline + Σ items.amount`).
+ * The popup refreshes in place after every change so several edits can be done
+ * without reopening it.
+ */
+function openTargetItemsDialog(targetId) {
+  const id = Number(targetId);
+  const initial = store.db.targetsById.get(id);
+  if (!initial) return;
+  const state = { editingId: null };
+
+  const listWrap = h('div', { class: 'target-items-list-wrap' });
+  const totalNode = h('div', { class: 'target-items-total' });
+  const errorNode = h('div', { class: 'target-item-error small', hidden: true, role: 'alert' });
+
+  const nameInput = h('input', {
+    type: 'text',
+    class: 'form-input target-item-name-input',
+    placeholder: 'e.g. Coffee',
+    maxlength: '80',
+    autocomplete: 'off',
+    'aria-label': 'Item name',
+  });
+  const amountInput = h('input', {
+    type: 'number',
+    class: 'form-input target-item-amount-input',
+    step: 'any',
+    min: '0',
+    placeholder: '0',
+    'aria-label': 'Item amount',
+  });
+  const amountLabel = h('label', { class: 'target-item-amount-label', text: 'Amount' });
+  const submitButton = h('button', {
+    type: 'button',
+    class: 'btn btn-primary btn-sm target-item-submit',
+    text: 'Add',
+  });
+  const cancelEditButton = h('button', {
+    type: 'button',
+    class: 'btn btn-ghost btn-sm target-item-cancel-edit',
+    text: 'Cancel edit',
+    hidden: true,
+  });
+
+  const currentTarget = () => store.db.targetsById.get(id) || null;
+
+  const setError = (message) => {
+    errorNode.textContent = message || '';
+    errorNode.hidden = !message;
+  };
+
+  const resetForm = () => {
+    state.editingId = null;
+    nameInput.value = '';
+    amountInput.value = '';
+    submitButton.textContent = 'Add';
+    cancelEditButton.hidden = true;
+    setError('');
+  };
+
+  const beginEdit = (item) => {
+    state.editingId = item.id;
+    nameInput.value = item.name;
+    amountInput.value = String(item.amount);
+    submitButton.textContent = 'Update';
+    cancelEditButton.hidden = false;
+    setError('');
+    renderList();
+    nameInput.focus();
+    nameInput.select?.();
+  };
+
+  const submit = () => {
+    const target = currentTarget();
+    if (!target) return;
+    const name = nameInput.value.trim();
+    const amount = amountInput.value;
+    if (!name || name.length > 80) {
+      setError('Enter a name of up to 80 characters.');
+      nameInput.focus();
+      return;
+    }
+    const value = Number(amount);
+    if (!Number.isFinite(value) || value <= 0) {
+      setError(`Enter a positive amount${target.unit ? ` in ${target.unit}` : ''}.`);
+      amountInput.focus();
+      return;
+    }
+    if (state.editingId != null) {
+      if (!updateTargetItem(id, state.editingId, { name, amount })) {
+        setError('That item could not be updated.');
+        return;
+      }
+      toast(`Updated ${name}`);
+    } else {
+      if (addTargetItem(id, { name, amount }) < 0) {
+        setError('That item could not be added.');
+        return;
+      }
+      toast(`Added ${name}`);
+    }
+    resetForm();
+    renderList();
+    nameInput.focus();
+  };
+
+  const removeItem = (item) => {
+    if (!currentTarget()) return;
+    if (!removeTargetItem(id, item.id)) {
+      setError('That item could not be removed.');
+      return;
+    }
+    if (state.editingId === item.id) resetForm();
+    setError('');
+    renderList();
+    toast(`Removed ${item.name}`);
+  };
+
+  const renderList = () => {
+    const target = currentTarget();
+    if (!target) {
+      listWrap.replaceChildren(h('div', { class: 'empty', text: 'This target is no longer in your data.' }));
+      totalNode.textContent = '';
+      return;
+    }
+    const items = Array.isArray(target.items) ? target.items : [];
+    const unit = target.unit ? ` ${target.unit}` : '';
+    const editing = state.editingId != null
+      ? items.find((item) => item.id === state.editingId) || null
+      : null;
+    if (state.editingId != null && !editing) resetForm();
+    amountLabel.textContent = target.unit ? `Amount (${target.unit})` : 'Amount';
+    listWrap.replaceChildren(items.length
+      ? h('div', { class: 'target-items-list' }, items.map((item) => h('div', {
+        class: `target-item-row ${editing && editing.id === item.id ? 'editing' : ''}`,
+        'data-item-id': String(item.id),
+      },
+      h('span', { class: 'target-item-name', title: item.name, text: item.name }),
+      h('span', { class: 'target-item-amount', text: `${targetNumberText(item.amount)}${unit}` }),
+      h('button', {
+        type: 'button',
+        class: 'plan-edit target-item-edit',
+        'aria-label': `Edit ${item.name}`,
+        title: 'Edit item',
+        html: icon('pencil', 14).outerHTML,
+        onclick: () => beginEdit(item),
+      }),
+      h('button', {
+        type: 'button',
+        class: 'plan-edit target-item-remove',
+        'aria-label': `Remove ${item.name}`,
+        title: 'Remove item',
+        text: '✕',
+        onclick: () => removeItem(item),
+      }))))
+      : h('div', { class: 'target-items-empty small muted', text: 'No items yet — add the first one below.' }));
+    const count = items.length;
+    totalNode.textContent = `${count} item${count === 1 ? '' : 's'} · Total: ${targetNumberText(target.value)}${unit}`;
+  };
+
+  submitButton.addEventListener('click', submit);
+  cancelEditButton.addEventListener('click', () => { resetForm(); renderList(); });
+
+  const body = h('div', { class: 'target-items-body' },
+    listWrap,
+    h('div', { class: 'target-item-form' },
+      h('div', { class: 'target-item-form-row' },
+        h('div', { class: 'field target-item-name-field' },
+          h('label', { text: 'Name' }), nameInput),
+        h('div', { class: 'field target-item-amount-field' },
+          amountLabel, amountInput)),
+      h('div', { class: 'target-item-form-actions' }, submitButton, cancelEditButton),
+      errorNode),
+    totalNode);
+
+  const overlay = dialog({
+    title: `Items · ${initial.name}`,
+    wide: true,
+    className: 'target-items-dialog',
+    body,
+    actions: [{ label: 'Close', kind: 'ghost' }],
+  });
+  for (const button of overlay.querySelectorAll('.dialog-actions button')) {
+    if ((button.textContent || '').trim() === 'Close') button.classList.add('target-items-close');
+  }
+  renderList();
+}
+
 function targetRow(target) {
   const progress = targetProgress(target);
-  return h('div', { class: `target-row ${progress.done ? 'done' : ''}`, 'data-target-id': String(target.id) },
-    targetIconNode(target),
-    h('div', { class: 'target-main' },
-      h('div', { class: 'target-title-line' },
-        h('span', { class: 'target-name', text: target.name }),
-        progress.done ? h('span', { class: 'badge badge-primary target-done-badge', text: '✓ done' }) : null,
-        h('span', {
-          class: 'target-direction small muted',
-          text: `${target.direction === 'DOWN' ? 'lower is better' : 'higher is better'} · start ${targetNumberText(target.baseline)}${target.unit ? ` ${target.unit}` : ''}`,
-        })),
-      h('div', {
+  // v15.2 §7: a target without a numeric goal only shows the tracked value (no
+  // progress bar / percentage). Itemised targets show the running value plus a
+  // "Show items (N)" button that opens the items popup.
+  const hasTarget = progress.hasTarget;
+  const itemMode = Boolean(target.itemMode);
+  const itemCount = (target.items || []).length;
+  return h('div', {
+    class: `target-row ${progress.done ? 'done' : ''} ${hasTarget ? '' : 'no-goal'} ${itemMode ? 'item-mode' : ''}`,
+    'data-target-id': String(target.id),
+  },
+  targetIconNode(target),
+  h('div', { class: 'target-main' },
+    h('div', { class: 'target-title-line' },
+      h('span', { class: 'target-name', text: target.name }),
+      progress.done ? h('span', { class: 'badge badge-primary target-done-badge', text: '✓ done' }) : null,
+      h('span', {
+        class: 'target-direction small muted',
+        text: `${target.direction === 'DOWN' ? 'lower is better' : 'higher is better'} · start ${targetNumberText(target.baseline)}${target.unit ? ` ${target.unit}` : ''}`,
+      })),
+    hasTarget
+      ? h('div', {
         class: 'target-bar',
         role: 'progressbar',
         'aria-label': `${target.name} progress`,
         'aria-valuemin': '0',
         'aria-valuemax': '100',
         'aria-valuenow': String(progress.pct),
-      }, h('div', { class: 'target-fill', style: { width: `${progress.pct}%` } })),
-      h('div', { class: 'row between target-meta' },
-        h('span', { class: 'target-value', text: targetValueText(target) }),
-        h('span', { class: 'target-pct small muted', text: `${progress.pct}%` }))),
-    h('div', { class: 'target-actions' },
-      h('button', {
+      }, h('div', { class: 'target-fill', style: { width: `${progress.pct}%` } }))
+      : null,
+    h('div', { class: 'row between target-meta' },
+      h('span', { class: 'target-value', text: targetValueText(target) }),
+      hasTarget
+        ? h('span', { class: 'target-pct small muted', text: `${progress.pct}%` })
+        : h('span', { class: 'small muted target-no-goal-label', text: 'no target' }))),
+  h('div', { class: 'target-actions' },
+    itemMode
+      ? h('button', {
+        type: 'button',
+        class: 'btn btn-ghost btn-sm target-show-items',
+        text: `Show items (${itemCount})`,
+        'aria-label': `Show items for ${target.name} (${itemCount})`,
+        onclick: () => openTargetItemsDialog(target.id),
+      })
+      : h('button', {
         type: 'button',
         class: 'btn btn-ghost btn-sm target-update-btn',
         text: 'Update',
         onclick: () => openTargetValueDialog(target),
       }),
-      h('button', {
-        type: 'button',
-        class: 'plan-edit target-edit-btn',
-        'aria-label': `Edit target ${target.name}`,
-        title: 'Edit target',
-        onclick: () => openTargetEditor({ target }),
-        html: icon('pencil', 14).outerHTML,
-      }),
-      h('button', {
+    h('button', {
+      type: 'button',
+      class: 'plan-edit target-edit-btn',
+      'aria-label': `Edit target ${target.name}`,
+      title: 'Edit target',
+      onclick: () => openTargetEditor({ target }),
+      html: icon('pencil', 14).outerHTML,
+    }),
+    itemMode
+      ? null
+      : h('button', {
         type: 'button',
         class: 'plan-edit target-reset-btn',
         'aria-label': `Reset target ${target.name}`,
@@ -175,15 +389,15 @@ function targetRow(target) {
         onclick: () => confirmResetTarget(target),
         html: icon('refresh', 14).outerHTML,
       }),
-      h('button', {
-        type: 'button',
-        class: 'plan-edit target-delete-btn',
-        style: { color: 'var(--danger)' },
-        'aria-label': `Delete target ${target.name}`,
-        title: 'Delete target',
-        onclick: () => confirmDeleteTarget(target),
-        html: icon('trash', 14).outerHTML,
-      })));
+    h('button', {
+      type: 'button',
+      class: 'plan-edit target-delete-btn',
+      style: { color: 'var(--danger)' },
+      'aria-label': `Delete target ${target.name}`,
+      title: 'Delete target',
+      onclick: () => confirmDeleteTarget(target),
+      html: icon('trash', 14).outerHTML,
+    })));
 }
 
 function openTargetEditor({ target = null } = {}) {
@@ -197,8 +411,33 @@ function openTargetEditor({ target = null } = {}) {
     h('option', { value: 'UP', text: 'Higher is better (savings, gold, charity)' }),
     h('option', { value: 'DOWN', text: 'Lower is better (weight, expenses)' }));
   if (target?.direction === 'DOWN') directionSelect.value = 'DOWN';
-  const targetInput = h('input', { type: 'number', class: 'form-input target-goal-input', step: 'any', value: target != null ? String(target.target) : '0' });
+  // v15 §7: the goal may be left empty ("no target, just track") and an
+  // itemised target tracks entries instead of a manually typed value.
+  const targetInput = h('input', {
+    type: 'number',
+    class: 'form-input target-goal-input',
+    step: 'any',
+    value: target?.target == null ? '' : String(target.target),
+    placeholder: 'Optional — leave empty for no numeric goal',
+  });
   const baselineInput = h('input', { type: 'number', class: 'form-input target-baseline-input', step: 'any', value: target != null ? String(target.baseline) : '0', placeholder: 'Starting value' });
+  let itemMode = Boolean(target?.itemMode);
+  const itemModeButton = h('button', {
+    type: 'button',
+    class: `switch target-item-mode-switch ${itemMode ? 'on' : ''}`,
+    role: 'switch',
+    'aria-checked': itemMode ? 'true' : 'false',
+    onclick: () => {
+      itemMode = !itemMode;
+      itemModeButton.className = `switch target-item-mode-switch ${itemMode ? 'on' : ''}`;
+      itemModeButton.setAttribute('aria-checked', itemMode ? 'true' : 'false');
+    },
+  });
+  const itemModeRow = h('div', { class: 'form-row target-item-mode-row' },
+    h('div', { class: 'grow' },
+      h('div', { class: 'form-row-title', text: 'Track items (name + amount)' }),
+      h('div', { class: 'form-row-sub', text: 'Add entries to a running total (e.g. expenses) instead of typing the current value each time.' })),
+    itemModeButton);
 
   const save = () => {
     const payload = {
@@ -208,6 +447,7 @@ function openTargetEditor({ target = null } = {}) {
       direction: directionSelect.value,
       target: targetInput.value,
       baseline: baselineInput.value,
+      itemMode,
     };
     // A new target starts at its starting value (store default), so the bar
     // starts at 0% and it is not instantly marked done.
@@ -229,9 +469,10 @@ function openTargetEditor({ target = null } = {}) {
         h('div', { class: 'field', style: { flex: '1 1 auto' } }, h('label', { text: 'Unit' }), unitInput)),
       h('div', { class: 'field' }, h('label', { text: 'Direction' }), directionSelect),
       h('div', { class: 'row', style: { gap: '10px' } },
-        h('div', { class: 'field', style: { flex: '1 1 0' } }, h('label', { text: 'Goal' }), targetInput),
+        h('div', { class: 'field', style: { flex: '1 1 0' } }, h('label', { text: 'Goal (optional)' }), targetInput),
         h('div', { class: 'field', style: { flex: '1 1 0' } }, h('label', { text: 'Starting value' }), baselineInput)),
-      h('div', { class: 'small muted', text: 'A new target starts with its current value equal to the starting value, so the bar begins at 0% (the target is an absolute number such as 80 kg, not 0). The starting value is also what Reset returns to; use Update to change the current value as you progress.' })),
+      itemModeRow,
+      h('div', { class: 'small muted', text: 'Leave the goal empty to track a value with no numeric target (no progress bar). A new target starts with its current value equal to the starting value, so the bar begins at 0% (the target is an absolute number such as 80 kg, not 0). The starting value is also what Reset returns to; use Update to change the current value as you progress.' })),
     actions: [
       { label: 'Cancel', kind: 'ghost' },
       { label: isEdit ? 'Save' : 'Add target', kind: 'primary', onClick: save },

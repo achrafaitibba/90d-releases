@@ -3,10 +3,11 @@
 import { h } from '../dom.js';
 import { icon } from '../icons.js';
 import { addDays, fullDateLabel, minutesToLabel, todayKey } from '../dates.js';
+import { hijriShortLabel } from '../hijri.js';
 import { TYPES, effectiveTimes, scheduledOn, subtasksOf, todosFor } from '../logic.js';
 import { checkButton, emptyHint, groupLabel, header } from '../components.js';
 import { openCommonSelectionDialog, openHobbyTimeDialog } from '../day-dialogs.js';
-import { toggleTodo, deleteTodo, store } from '../store.js';
+import { toggleTodo, deleteTodo, hijriAdjustments, store } from '../store.js';
 import { openTaskEditor } from '../screens/task-editor.js';
 import { goBack, navigate } from '../router.js';
 
@@ -79,7 +80,9 @@ export function tomorrowScreen() {
 
   const node = h('div', null,
     header({
+      // v15.2 §1.5: Gregorian title + Hijri sub-label on two lines.
       title: fullDateLabel(key),
+      sub: hijriShortLabel(key, hijriAdjustments()),
       eyebrow: 'Tomorrow',
       back: () => goBack('/today'),
     }),

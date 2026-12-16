@@ -194,3 +194,21 @@
   .type-option:last-child { grid-column: auto; }
   .swatches { gap: 8px; }
 }
+
+/* v15 §1.7/§5: dual Gregorian/Hijri date button used instead of native date
+   inputs (hobby start date, specific dates, challenge start). */
+.dual-date-btn {
+  display: block;
+  width: 100%;
+  text-align: left;
+  cursor: pointer;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 10px 12px;
+  min-height: 42px;
+  font-size: 14px;
+}
+.dual-date-btn:hover { border-color: var(--primary); }
+.dual-date-btn:focus-visible { outline: none; border-color: var(--primary); }

@@ -3,8 +3,13 @@
 // "clear everything" dialog that offers exports first.
 
 import { h, dialog, toast, requestRender } from '../dom.js';
-import { dateTimeLabel, relativeTime, challengeDayNumber, todayKey } from '../dates.js';
+import { fullDateLabel, dateTimeLabel, relativeTime, challengeDayNumber, todayKey } from '../dates.js';
 import { globalDayStreak } from '../logic.js';
+import { openDualDatePicker } from '../date-picker.js';
+import {
+  HIJRI_MONTHS, hijriDateFor, hijriFromKey, hijriMonthName, hijriMonthStartKey,
+  hijriResetMonth, hijriSetDate, jdnFromKey, keyFromJdn, todayHijriLabel,
+} from '../hijri.js';
 import {
   BACKUP_REASONS, DOMAINS, serializeHobbySnapshot, serializeManagementSnapshot,
 } from '../snapshot.js';
@@ -13,7 +18,8 @@ import { domainPill } from '../shell.js';
 import {
   beginDestructiveWrite, cancelDestructiveWrite, clearHobbiesData, clearManagementData,
   deleteLocalBackups, flushPublish, importHobbiesData, importManagementData, listLocalBackups,
-  localBackupsStatus, resetTracking, setChallengeStart, store,
+  hijriAdjustments, localBackupsStatus, resetTracking, setChallengeStart,
+  setHijriAdjustments, store,
 } from '../store.js';
 import {
   backupNow, deleteAttachment, deleteBackups, fetchAttachment, getBackup, isBackupRulesError,
@@ -890,30 +896,16 @@ function themeGroup() {
 // ------------------------------------------------------------------- challenge
 
 function openChallengeDialog() {
-  const current = store.db.challengeStart || '';
-  const input = h('input', { type: 'date', value: current, style: { width: '100%' } });
-  dialog({
+  // v15 §1.7: the challenge start uses the shared dual Gregorian/Hijri picker
+  // instead of the browser's Gregorian-only date input.
+  const current = store.db.challengeStart || todayKey();
+  openDualDatePicker({
     title: 'Challenge start date',
-    body: h('div', null,
-      h('div', { class: 'field' }, h('label', { text: 'Start date' }), input),
-      h('div', { class: 'help small muted', text: 'Day 1 is the start date. Streaks and the day counter are measured from it.' })),
-    actions: [
-      current ? {
-        label: 'Remove date',
-        kind: 'ghost',
-        onClick: () => { setChallengeStart(null); toast('Challenge start cleared'); },
-      } : null,
-      { label: 'Cancel', kind: 'ghost' },
-      {
-        label: 'Save',
-        kind: 'primary',
-        onClick: () => {
-          if (!input.value) { toast('Pick a date'); return false; }
-          setChallengeStart(input.value);
-          toast('Challenge start updated');
-        },
-      },
-    ].filter(Boolean),
+    initialKey: current,
+    onPick: (key) => {
+      setChallengeStart(key);
+      toast('Challenge start updated');
+    },
   });
 }
 
@@ -926,7 +918,185 @@ function challengeGroup() {
       emoji: '🎯',
       title: 'Challenge start date',
       sub: start ? `${start} · Day ${day} of 90 · 🔥 ${globalDayStreak(db)}-day streak` : 'Not set — press Set to start the challenge.',
-      control: h('button', { class: 'btn btn-ghost btn-sm', text: start ? 'Change' : 'Set', onclick: openChallengeDialog }),
+      control: h('div', { class: 'row', style: { gap: '6px' } },
+        h('button', { class: 'btn btn-ghost btn-sm challenge-set-btn', text: start ? 'Change' : 'Set', onclick: openChallengeDialog }),
+        start
+          ? h('button', {
+            class: 'btn btn-ghost btn-sm challenge-clear-btn',
+            text: 'Clear',
+            onclick: () => confirm({
+              title: 'Clear the challenge start date?',
+              body: 'Streaks and the day counter stop being measured until you set a new start date.',
+              label: 'Clear',
+              onConfirm: () => { setChallengeStart(null); toast('Challenge start cleared'); },
+            }),
+          })
+          : null),
+    }),
+  ]);
+}
+
+// -------------------------------------------------------------- hijri calendar
+// v15.2 §1.6: pick a Hijri date and the Gregorian day it fell on. `hijriSetDate`
+// runs the bounded backward/forward auto-cascade so every month stays 29–30
+// days; the whole map is persisted immediately (synced via the hobbies domain).
+
+const HIJRI_EXPLAINER = 'Pick a Hijri date and the Gregorian day it fell on. '
+  + 'Adjusting a month\'s first day shifts that month and the following ones; '
+  + 'previous months adjust automatically so every month stays 29–30 days.';
+
+function openHijriDialog() {
+  const adjustments = hijriAdjustments();
+  const todayHijri = hijriFromKey(todayKey(), adjustments);
+  const currentYear = todayHijri.hy || 1448;
+  const currentMonth = todayHijri.hm || 1;
+  const years = Array.from({ length: 7 }, (_, index) => currentYear - 3 + index);
+
+  // --- Hijri date: Year / Month / Day in one row -------------------------
+  const yearSelect = h('select', { class: 'hijri-year', 'aria-label': 'Hijri year' },
+    years.map((year) => h('option', { value: String(year), text: String(year) })));
+  const monthSelect = h('select', { class: 'hijri-month', 'aria-label': 'Hijri month' },
+    HIJRI_MONTHS.map((name, index) => h('option', { value: String(index + 1), text: name })));
+  const daySelect = h('select', { class: 'hijri-day', 'aria-label': 'Hijri day' },
+    Array.from({ length: 30 }, (_, index) => index + 1)
+      .map((day) => h('option', { value: String(day), text: String(day) })));
+  yearSelect.value = String(currentYear);
+  monthSelect.value = String(currentMonth);
+  daySelect.value = '1';
+
+  // --- Gregorian date: the day the chosen Hijri date fell on --------------
+  const gregInput = h('input', { type: 'date', class: 'hijri-greg-date', 'aria-label': 'Gregorian date' });
+  const previewNode = h('div', { class: 'hijri-preview', 'aria-live': 'polite' });
+  const warningNode = h('div', { class: 'hijri-warning small', hidden: true, role: 'status' });
+
+  const selection = () => ({
+    year: Number(yearSelect.value),
+    month: Number(monthSelect.value),
+    day: Number(daySelect.value),
+  });
+
+  const setWarning = (message) => {
+    warningNode.textContent = message || '';
+    warningNode.hidden = !message;
+  };
+
+  /** Recompute the live preview + validation for the current selection. */
+  const refreshPreview = () => {
+    const { year, month, day } = selection();
+    const label = `${hijriMonthName(month)} ${year}`;
+    const greg = String(gregInput.value || '').trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(greg) || !(day >= 1)) {
+      previewNode.textContent = `Pick the Gregorian day for ${day} ${label}.`;
+      previewNode.classList.add('invalid');
+      setWarning('Pick a valid Hijri date and the Gregorian day it fell on.');
+      return;
+    }
+    // Day 1 of the chosen Hijri month is `greg - (day - 1)`.
+    const startKey = keyFromJdn(jdnFromKey(greg) - (day - 1));
+    previewNode.textContent = `1 ${label} = ${fullDateLabel(startKey)}, ${startKey.slice(0, 4)}`;
+    previewNode.classList.remove('invalid');
+
+    const res = hijriSetDate(adjustments, year, month, day, greg);
+    if (!res.ok) {
+      setWarning(res.error || 'This adjustment cannot be applied.');
+      return;
+    }
+    // "Far" soft warning: the picked first day is > 2 days from the computed one.
+    const computedStart = hijriMonthStartKey(year, month, adjustments);
+    const delta = jdnFromKey(startKey) - jdnFromKey(computedStart);
+    if (Math.abs(delta) > 2) {
+      setWarning(`This moves the start of ${label} ${Math.abs(delta)} day${Math.abs(delta) === 1 ? '' : 's'} ${delta > 0 ? 'later' : 'earlier'} than the computed calendar.`);
+    } else {
+      setWarning('');
+    }
+  };
+
+  /** Whenever the Hijri date changes, re-prefill the Gregorian date with its current mapping. */
+  const syncGregToHijri = () => {
+    const { year, month, day } = selection();
+    gregInput.value = hijriDateFor(year, month, day, adjustments);
+    refreshPreview();
+  };
+  yearSelect.addEventListener('change', syncGregToHijri);
+  monthSelect.addEventListener('change', syncGregToHijri);
+  daySelect.addEventListener('change', syncGregToHijri);
+  gregInput.addEventListener('input', refreshPreview);
+  gregInput.addEventListener('change', refreshPreview);
+  syncGregToHijri();
+
+  const dateCol = (label, control) => h('label', { class: 'hijri-date-col' },
+    h('span', { class: 'hijri-sub-label', text: label }), control);
+
+  const overlay = dialog({
+    title: 'Adjust Hijri calendar',
+    wide: true,
+    className: 'hijri-adjust-dialog',
+    body: h('div', { class: 'hijri-adjust-body' },
+      h('div', { class: 'hijri-adjust-explainer small muted', text: HIJRI_EXPLAINER }),
+      h('div', { class: 'field hijri-date-field' },
+        h('label', { class: 'hijri-field-label', text: 'Hijri date' }),
+        h('div', { class: 'hijri-date-row' },
+          dateCol('Year', yearSelect),
+          dateCol('Month', monthSelect),
+          dateCol('Day', daySelect))),
+      h('div', { class: 'field hijri-greg-field' },
+        h('label', { text: 'Gregorian date' }), gregInput),
+      previewNode,
+      warningNode),
+    actions: [
+      {
+        label: 'Reset month',
+        kind: 'ghost',
+        onClick: () => {
+          const { year, month } = selection();
+          const res = hijriResetMonth(hijriAdjustments(), year, month);
+          if (!res.ok) {
+            setWarning(res.error || 'Could not reset this month.');
+            return false;
+          }
+          setHijriAdjustments(res.adjustments);
+          toast(`${hijriMonthName(month)} ${year} reset to the computed calendar`);
+          return true;
+        },
+      },
+      { label: 'Cancel', kind: 'ghost' },
+      {
+        label: 'Save',
+        kind: 'primary',
+        onClick: () => {
+          const { year, month, day } = selection();
+          const res = hijriSetDate(hijriAdjustments(), year, month, day, gregInput.value);
+          if (!res.ok) {
+            setWarning(res.error || 'Could not apply this date.');
+            return false;
+          }
+          setHijriAdjustments(res.adjustments);
+          toast('Hijri calendar updated');
+          return true;
+        },
+      },
+    ],
+  });
+  // Stable action-button selectors (§1.6). `Cancel` doubles as `hijri-done`:
+  // the contract lists that selector for closing the dialog without saving.
+  for (const button of overlay.querySelectorAll('.dialog-actions button')) {
+    const label = (button.textContent || '').trim();
+    if (label === 'Reset month') button.classList.add('hijri-reset-month');
+    else if (label === 'Cancel') button.classList.add('hijri-cancel', 'hijri-done');
+    else if (label === 'Save') button.classList.add('hijri-save');
+  }
+}
+
+function calendarGroup() {
+  const adjustments = hijriAdjustments();
+  const count = adjustments.size;
+  const countText = count ? `${count} adjustment${count === 1 ? '' : 's'}` : 'computed calendar';
+  return group([
+    settingRow({
+      emoji: '🌙',
+      title: 'Hijri calendar',
+      sub: `Today: ${todayHijriLabel(adjustments)} · ${countText}`,
+      control: h('button', { class: 'btn btn-ghost btn-sm hijri-adjust-btn', text: 'Adjust', onclick: openHijriDialog }),
     }),
   ]);
 }
@@ -1111,6 +1281,7 @@ export function settingsScreen() {
     backupGroup(DOMAINS.MANAGEMENT),
     themeGroup(),
     challengeGroup(),
+    calendarGroup(),
     h('div', { class: 'group-label', text: 'Hobbies data' }),
     hobbiesDataGroup(),
     h('div', { class: 'group-label', text: 'Management data' }),

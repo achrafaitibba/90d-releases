@@ -139,6 +139,41 @@ export function showsOn(hobby, key) {
   return hobby.type === TYPES.COMMON_TASKS && hobby.alsoOccasional;
 }
 
+/**
+ * v15 required-ness (contract §5): a hobby counts on a date only when it
+ * existed then — `showsOn(hobby, key) && key >= hobby.startDate`. Every
+ * expected / completion / streak / total computation uses this; `showsOn`
+ * stays the display predicate so optional days before the start date still
+ * render on the day screens.
+ */
+export function requiredOn(hobby, key) {
+  if (!hobby) return false;
+  // v15 §4: an Occasional hobby is never "required" — its days are optional by
+  // definition, so an unlogged day must read “—” in the day log, never
+  // “missed”. (showsOn stays true for display/logging.)
+  if (hobby.type === TYPES.OCCASIONAL) return false;
+  if (hobby.startDate && key < hobby.startDate) return false;
+  return showsOn(hobby, key);
+}
+
+/**
+ * v15.1: "this hobby had a scheduled occurrence that day **and it already
+ * existed**" — `scheduledOn(hobby, key) && key >= hobby.startDate`.
+ *
+ * Not the same as `requiredOn`: an OCCASIONAL hobby is never *required* (it is
+ * optional by definition, §4), but when it carries `specificDates` those days
+ * *are* scheduled occurrences. Streak/reminder/counter maths that ask "did a
+ * scheduled occurrence exist that day" must use this instead of `requiredOn`
+ * (challenge totals, challenge streaks, the calendar streak eligibility,
+ * Android `Schedule.nextOccurrence`); expected/completion/display maths keeps
+ * `requiredOn`.
+ */
+export function scheduleEligible(hobby, key) {
+  if (!hobby) return false;
+  if (!scheduledOn(hobby, key)) return false;
+  return !hobby.startDate || key >= hobby.startDate;
+}
+
 export function dayOverride(db, hobbyId, key) {
   return db.overrides.get(`${hobbyId}|${key}`) || null;
 }
@@ -268,6 +303,31 @@ export function fractionDone(db, hobby, key) {
   return isDone(db, hobby, key) ? 1 : 0;
 }
 
+/**
+ * v15 §4: one row of the hobby detail full day list. Pure so the UI only maps
+ * it to markup:
+ *   { required, done, canceled, loggable, statusText }
+ * - required: `requiredOn` and not canceled (affects expected/percentages);
+ * - done: `isDone` (a logged/done day, even when optional);
+ * - canceled: a cancellation record exists (never loggable);
+ * - loggable: the day shows on the schedule, or is before `hobby.startDate`
+ *   (the user explicitly wants to log there); canceled days are not loggable;
+ * - statusText: 'logged' | 'missed' | 'canceled' | '—'.
+ */
+export function dayLogStatus(db, hobby, key) {
+  if (!hobby) return { required: false, done: false, canceled: false, loggable: false, statusText: '—' };
+  const canceled = isHobbyCanceled(db, hobby, key);
+  const done = isDone(db, hobby, key);
+  const required = !canceled && requiredOn(hobby, key);
+  const beforeStart = Boolean(hobby.startDate) && key < hobby.startDate;
+  const loggable = !canceled && (beforeStart || showsOn(hobby, key));
+  let statusText = '—';
+  if (canceled) statusText = 'canceled';
+  else if (done) statusText = 'logged';
+  else if (required && key < todayKey()) statusText = 'missed';
+  return { required, done, canceled, loggable, statusText };
+}
+
 // ------------------------------------------------------------------- summary
 
 export function computeSummary(db, key) {
@@ -275,7 +335,7 @@ export function computeSummary(db, key) {
   let total = 0;
   for (const hobby of db.hobbies) {
     if (hobby.type === TYPES.OCCASIONAL) continue;
-    if (!scheduledOn(hobby, key)) continue;
+    if (!requiredOn(hobby, key)) continue;
     if (isHobbyCanceled(db, hobby, key)) continue; // v13: cancel = skip, no total
     if (hobby.type === TYPES.SUBTASKS) {
       const subs = subtasksOf(db, hobby.id);
@@ -332,7 +392,7 @@ export function formatWeight(weight) {
 /**
  * The single importance-weighted achievement for a day (Android parity).
  *
- * Over scheduled hobbies (not occasional, scheduledOn(key)) and that day's
+ * Over required hobbies (not occasional, requiredOn(key)) and that day's
  * custom todos:
  *  - each hobby contributes its positive-decimal `weight` to the total;
  *  - CHECK_IN / QUANTITY earn the whole weight when done;
@@ -348,7 +408,7 @@ export function achievementStats(db, key) {
   let total = 0;
   for (const hobby of db.hobbies) {
     if (hobby.type === TYPES.OCCASIONAL) continue;
-    if (!scheduledOn(hobby, key)) continue;
+    if (!requiredOn(hobby, key)) continue;
     if (isHobbyCanceled(db, hobby, key)) continue; // v13: no weight, earned or total
     const weight = hobbyWeight(hobby);
     if (hobby.type === TYPES.SUBTASKS) {
@@ -397,7 +457,7 @@ export function isDayComplete(db, key) {
 export function summaryBreakdown(db, key) {
   const parts = [];
   for (const hobby of db.hobbies) {
-    if (hobby.type === TYPES.OCCASIONAL || !scheduledOn(hobby, key)) continue;
+    if (hobby.type === TYPES.OCCASIONAL || !requiredOn(hobby, key)) continue;
     if (isHobbyCanceled(db, hobby, key)) continue;
     if (hobby.type === TYPES.SUBTASKS) {
       const subs = subtasksOf(db, hobby.id);
@@ -454,7 +514,7 @@ export function challengeTotalUpTo(db, hobby, key) {
   let cursor = start;
   let guard = 0;
   while (cursor <= key && guard < 3700) {
-    if (scheduledOn(hobby, cursor) && !isHobbyCanceled(db, hobby, cursor)) total += 1;
+    if (scheduleEligible(hobby, cursor) && !isHobbyCanceled(db, hobby, cursor)) total += 1;
     cursor = addDays(cursor, 1);
     guard += 1;
   }
@@ -465,7 +525,9 @@ export function hobbyStreaks(db, hobby) {
   const today = todayKey();
   const hasSched = hasSchedule(hobby);
   const calendar = consecutive(db, hobby, {
-    isEligible: (d) => (hasSched ? scheduledOn(hobby, d) : true),
+    // v15.1: a scheduled occurrence that already existed counts for the
+    // calendar streak — OCCASIONAL hobbies with `specificDates` included.
+    isEligible: (d) => (hasSched ? scheduleEligible(hobby, d) : true),
     floor: earliestLogKey(db, hobby.id) || today,
     fromKey: today,
   });
@@ -477,7 +539,7 @@ export function hobbyStreaks(db, hobby) {
     let cursor = start;
     let guard = 0;
     while (cursor <= today && guard < 3700) {
-      if (scheduledOn(hobby, cursor) && !isHobbyCanceled(db, hobby, cursor) && isDone(db, hobby, cursor)) challengeDone += 1;
+      if (scheduleEligible(hobby, cursor) && !isHobbyCanceled(db, hobby, cursor) && isDone(db, hobby, cursor)) challengeDone += 1;
       cursor = addDays(cursor, 1);
       guard += 1;
     }
@@ -517,14 +579,22 @@ export function globalDayStreak(db) {
   return count;
 }
 
+/** max(challengeStart, startDate) — the v15 floor for hobby counters. */
+function hobbyFloor(db, hobby, fallbackKey) {
+  const keys = [challengeStart(db), hobby?.startDate, fallbackKey].filter(Boolean);
+  return keys.length ? keys.reduce((max, key) => (key > max ? key : max)) : '';
+}
+
 export function hobbyStats(db, hobby) {
   const today = todayKey();
   let cursor = today;
   if (!isDone(db, hobby, today)) cursor = addDays(today, -1);
   let dayStreak = 0;
   let guard = 0;
-  const earliest = earliestLogKey(db, hobby.id) || today;
-  while (cursor >= earliest && guard < 3700) {
+  // v15 §5: the streak never reaches back before the hobby existed (or before
+  // the challenge started).
+  const streakFloor = hobbyFloor(db, hobby, earliestLogKey(db, hobby.id) || today);
+  while (cursor >= streakFloor && guard < 3700) {
     if (isHobbyCanceled(db, hobby, cursor)) {
       // skipped day
     } else if (isDone(db, hobby, cursor)) dayStreak += 1;
@@ -534,7 +604,9 @@ export function hobbyStats(db, hobby) {
   }
   const start = challengeStart(db);
   const weekMonday = addDays(today, -(isoDow(today) - 1));
-  const cycleFrom = start || weekMonday;
+  // v15 §5: the cycle starts at max(challengeStart/week start, startDate).
+  const cycleFloor = hobbyFloor(db, hobby, start || weekMonday);
+  const cycleFrom = (start || weekMonday) > cycleFloor ? (start || weekMonday) : cycleFloor;
   let cycleDone = 0;
   cursor = cycleFrom;
   guard = 0;
@@ -686,9 +758,16 @@ export function dayLogLines(db, key) {
 /** Clamped 0..1 progress plus done state for one target record. */
 export function targetProgress(target) {
   const direction = target?.direction === 'DOWN' ? 'DOWN' : 'UP';
-  const goal = Number(target?.target) || 0;
   const value = Number(target?.value) || 0;
   const baseline = Number(target?.baseline) || 0;
+  // v15 §7: a target without a numeric goal (null) just tracks its value.
+  if (target?.target == null) {
+    return {
+      hasTarget: false, direction, target: null, value, baseline,
+      done: false, ratio: 0, pct: 0,
+    };
+  }
+  const goal = Number(target.target) || 0;
   const done = direction === 'UP' ? value >= goal : value <= goal;
   // The bar measures only the distance travelled from the starting value to the
   // goal (0% while current == start, 100% when the goal is reached), for both
@@ -697,7 +776,7 @@ export function targetProgress(target) {
   const ratio = span !== 0 ? (value - baseline) / span : (done ? 1 : 0);
   const clamped = Math.min(1, Math.max(0, ratio));
   const pct = Math.round(clamped * 1000) / 10;
-  return { direction, target: goal, value, baseline, done, ratio: clamped, pct };
+  return { hasTarget: true, direction, target: goal, value, baseline, done, ratio: clamped, pct };
 }
 
 /** "1 250" / "82.4" / "-3" — grouped, at most two decimals, no trailing zeros. */
@@ -714,6 +793,9 @@ export function targetNumberText(value) {
 /** "1 250 / 5 000 MAD" (unit omitted when blank). */
 export function targetValueText(target) {
   const unit = String(target?.unit || '').trim();
-  const text = `${targetNumberText(target?.value)} / ${targetNumberText(target?.target)}`;
+  // v15: no numeric goal -> just the tracked total ("1 250 MAD").
+  const text = target?.target == null
+    ? targetNumberText(target?.value)
+    : `${targetNumberText(target?.value)} / ${targetNumberText(target?.target)}`;
   return unit ? `${text} ${unit}` : text;
 }

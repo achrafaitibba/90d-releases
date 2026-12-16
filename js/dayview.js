@@ -7,8 +7,9 @@ import {
   RATING_LABELS, dayLogLines, reviewFor, todosFor,
 } from './logic.js';
 import { checkButton, stars } from './components.js';
-import { setCompleted, setDaySummary, setRating } from './store.js';
+import { hijriAdjustments, setCompleted, setDaySummary, setRating } from './store.js';
 import { navigate } from './router.js';
+import { hijriShortLabel } from './hijri.js';
 
 function noteEditor(db, key) {
   const review = reviewFor(db, key);
@@ -84,11 +85,16 @@ export function dayLogsCard(db, key) {
 }
 
 export function dayDetail(db, key, { inCalendar = false, showHead = inCalendar } = {}) {
+  // v15.2 §1.5: both calendars on TWO lines (Gregorian primary, Hijri small
+  // muted beneath) so the "Open day" button is never squeezed for long dates.
+  const hijriLabel = hijriShortLabel(key, hijriAdjustments());
   return h('div', { class: 'day-detail' },
     showHead
       ? h('div', { class: 'day-detail-head' },
-        h('div', { class: 'day-detail-title', text: fullDateLabel(key) }),
-        h('button', { class: 'btn btn-ghost btn-sm', text: 'Open day', onclick: () => navigate(`/day/${key}`) }))
+        h('div', { class: 'day-detail-title-col' },
+          h('div', { class: 'day-detail-title', text: fullDateLabel(key) }),
+          hijriLabel ? h('div', { class: 'day-detail-hijri', text: hijriLabel }) : null),
+        h('button', { class: 'btn btn-ghost btn-sm day-detail-open', text: 'Open day', onclick: () => navigate(`/day/${key}`) }))
       : null,
     dayRatingCard(db, key),
     dayLogsCard(db, key),

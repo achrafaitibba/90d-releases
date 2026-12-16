@@ -225,7 +225,7 @@ a { color: var(--primary); text-decoration: none; }
 .header-eyebrow { font-size: 13px; font-weight: 500; color: var(--text-2); }
 .screen-title { font-size: 24px; font-weight: 700; letter-spacing: -0.02em; margin: 2px 0 0; line-height: 1.2; }
 .screen-title.sm { font-size: 20px; }
-.header-sub { font-size: 13px; font-weight: 500; color: var(--text-2); margin-top: 3px; }
+.header-sub { font-size: 13px; font-weight: 500; color: var(--text-2); margin-top: 3px; overflow-wrap: anywhere; }
 .challenge-line { font-size: 13px; font-weight: 600; color: var(--primary-strong); margin-top: 5px; }
 .header-right { display: flex; gap: 8px; align-items: center; flex: 0 0 auto; }
 
@@ -637,7 +637,12 @@ a { color: var(--primary); text-decoration: none; }
 
 .day-detail { display: flex; flex-direction: column; gap: 12px; }
 .day-detail-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-.day-detail-title { font-size: 15px; font-weight: 600; }
+/* v15.2 §1.5: Gregorian title + small Hijri sub-label on two lines; the Open
+   day button keeps its own width and never shrinks/wraps for long dates. */
+.day-detail-title-col { flex: 1 1 auto; min-width: 0; }
+.day-detail-title { font-size: 15px; font-weight: 600; line-height: 1.25; overflow-wrap: anywhere; }
+.day-detail-hijri { font-size: 12px; font-weight: 500; color: var(--text-3); margin-top: 1px; overflow-wrap: anywhere; }
+.day-detail-open { flex: 0 0 auto; white-space: nowrap; }
 .note-field {
   width: 100%; border: 1px solid var(--border); background: var(--bg);
   border-radius: 10px; padding: 9px 11px; font-size: 13px; color: var(--text);
@@ -1535,3 +1540,273 @@ button.ticket-card-attachment-image:hover { border-color: var(--primary); }
 .ticket-card-attachment-download { flex: 0 0 auto; }
 .ticket-attachment-preview { text-align: center; }
 .ticket-attachment-preview-img { max-width: 100%; max-height: 60vh; border-radius: 10px; }
+
+/* =========================================================================
+   V15 additions (hijri calendar/settings/picker, image lightbox, full day log,
+   ticket numbers, itemised targets, scrollable board columns).
+   ========================================================================= */
+
+/* -- §1.5 calendar: Gregorian day + small Hijri day in the same cell -------- */
+.calendar-head-main { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.calendar-hijri-range { font-size: 12px; font-weight: 500; color: var(--text-3); }
+.cal-cell { height: 48px; }
+.cal-empty { height: 48px; }
+.cal-day-num { font-size: 13px; font-weight: 600; line-height: 1.1; }
+.cal-hijri {
+  font-size: 9px; font-weight: 500; line-height: 1;
+  color: var(--text-3); font-variant-numeric: tabular-nums;
+}
+.cal-cell.selected .cal-hijri { color: color-mix(in srgb, var(--on-primary) 78%, transparent); }
+
+/* -- §1.6 hijri adjust dialog (v15.2: compact pick-a-date form, no month list) */
+.hijri-adjust-dialog { max-width: 480px; }
+.hijri-adjust-body { display: flex; flex-direction: column; gap: 4px; }
+.hijri-adjust-explainer { line-height: 1.5; margin-bottom: 2px; }
+.hijri-date-row {
+  display: grid;
+  grid-template-columns: 92px minmax(0, 1fr) 68px;
+  gap: 8px;
+}
+.hijri-date-col { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.hijri-date-col .hijri-sub-label {
+  font-size: 10.5px; font-weight: 700; letter-spacing: 0.06em;
+  text-transform: uppercase; color: var(--text-3);
+}
+.hijri-date-row select {
+  width: 100%; min-width: 0;
+  background: var(--bg); color: var(--text);
+  border: 1px solid var(--border); border-radius: 10px;
+  padding: 9px 8px; font-size: 13.5px; font-family: inherit;
+}
+.hijri-date-row select:focus { outline: none; border-color: var(--primary); }
+.hijri-greg-date { width: 100%; }
+.hijri-preview {
+  margin-top: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--border); border-radius: 10px;
+  background: var(--bg);
+  font-size: 13.5px; font-weight: 600; color: var(--text);
+  line-height: 1.35; overflow-wrap: anywhere;
+}
+.hijri-preview.invalid { color: var(--text-3); font-weight: 500; }
+.hijri-warning {
+  margin-top: 6px; padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--amber-soft); color: var(--amber-text);
+  font-size: 12px; line-height: 1.4;
+}
+.hijri-warning[hidden] { display: none; }
+@media (max-width: 420px) {
+  .hijri-date-row { grid-template-columns: 80px minmax(0, 1fr) 62px; gap: 6px; }
+  .hijri-date-row select { padding: 9px 4px; font-size: 13px; }
+}
+
+/* -- §1.7 dual Gregorian/Hijri date picker -------------------------------- */
+.hijri-picker { display: flex; flex-direction: column; gap: 6px; }
+.hijri-picker-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.hijri-picker-head-text { min-width: 0; }
+.hijri-picker-title { font-size: 19px; font-weight: 700; letter-spacing: -0.01em; }
+.hijri-picker-range { font-size: 12px; }
+.hijri-picker-grid { margin-top: 2px; }
+.picker-cell {
+  min-height: 44px; border-radius: 10px;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 1px; font-size: 15px; font-weight: 600; color: var(--text-2);
+  border: 1px solid transparent;
+}
+.picker-cell:hover { background: var(--surface-2); }
+.picker-cell.today { box-shadow: inset 0 0 0 1px var(--primary); }
+.picker-cell.selected { background: var(--primary); color: var(--on-primary); }
+.picker-cell:disabled { opacity: 0.35; cursor: default; }
+.picker-cell:disabled:hover { background: transparent; }
+.picker-greg { font-size: 15px; font-weight: 600; line-height: 1.1; }
+.picker-hijri {
+  font-size: 9.5px; font-weight: 500; line-height: 1;
+  opacity: 0.7; font-variant-numeric: tabular-nums;
+}
+.picker-cell.selected .picker-hijri { opacity: 0.9; }
+@media (max-width: 560px) {
+  .picker-cell { min-height: 40px; }
+  .picker-greg { font-size: 14px; }
+}
+
+/* -- §3 image lightbox ---------------------------------------------------- */
+.image-lightbox {
+  position: fixed; inset: 0; z-index: 55;
+  background: rgba(2, 6, 23, 0.93);
+  display: flex; flex-direction: column;
+  opacity: 0; transition: opacity 0.16s ease;
+  touch-action: none;
+}
+.image-lightbox.show { opacity: 1; }
+.image-lightbox-top {
+  display: flex; align-items: center; gap: 10px;
+  padding: 10px 14px; color: #f8fafc; flex: 0 0 auto;
+}
+.image-lightbox-name {
+  flex: 1; min-width: 0; font-size: 13px; font-weight: 600;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.image-lightbox-stage {
+  flex: 1 1 auto; min-height: 0; overflow: hidden;
+  display: flex; align-items: center; justify-content: center;
+  cursor: zoom-in;
+}
+.image-lightbox.is-zoomed .image-lightbox-stage { cursor: grab; }
+.image-lightbox-img {
+  max-width: 100%; max-height: 100%;
+  object-fit: contain; transform-origin: center center;
+  will-change: transform; user-select: none; -webkit-user-drag: none;
+  display: block;
+}
+.image-lightbox-bar {
+  display: flex; align-items: center; justify-content: center;
+  gap: 8px; flex-wrap: wrap; flex: 0 0 auto;
+  padding: 12px 14px calc(14px + env(safe-area-inset-bottom));
+}
+.image-lightbox-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 38px; height: 38px; padding: 0 11px;
+  border-radius: 10px; border: 1px solid rgba(248, 250, 252, 0.24);
+  background: rgba(248, 250, 252, 0.08);
+  color: #f8fafc; font-size: 14px; font-weight: 700;
+  text-decoration: none;
+}
+.image-lightbox-btn:hover { background: rgba(248, 250, 252, 0.2); }
+.image-lightbox-close { border-color: transparent; background: transparent; font-size: 17px; }
+.image-lightbox-zoom {
+  min-width: 52px; text-align: center; color: #cbd5e1;
+  font-size: 12px; font-variant-numeric: tabular-nums;
+}
+@media (max-width: 560px) {
+  .image-lightbox-bar { gap: 6px; padding: 10px 10px calc(12px + env(safe-area-inset-bottom)); }
+  .image-lightbox-btn { min-width: 36px; height: 36px; padding: 0 9px; font-size: 13px; }
+  .image-lightbox-download { order: 10; }
+}
+
+/* -- §4 full hobby day log list ------------------------------------------ */
+.log-days-head {
+  display: flex; align-items: baseline; justify-content: space-between;
+  gap: 10px; flex-wrap: wrap;
+}
+.log-day-summary { font-size: 11.5px; color: var(--text-3); font-variant-numeric: tabular-nums; }
+.log-day-list { display: flex; flex-direction: column; margin-top: 6px; }
+.log-day-row {
+  display: flex; align-items: center; gap: 10px;
+  padding: 7px 0; border-top: 1px solid var(--border);
+}
+.log-day-row:first-child { border-top: none; }
+.log-day-main { flex: 1; min-width: 0; }
+.log-day-dates { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.log-day-date { font-size: 13px; font-weight: 600; }
+.log-day-hijri { font-size: 10.5px; color: var(--text-3); }
+.log-day-amount { margin-top: 1px; }
+.log-day-status { flex: 0 0 auto; text-transform: lowercase; }
+.log-day-toggle { flex: 0 0 auto; }
+.log-day-toggle.is-logged { color: var(--primary-strong); }
+.log-day-row.not-required { opacity: 0.72; }
+.log-day-row.canceled .log-day-date { color: var(--text-3); text-decoration: line-through; }
+
+/* -- §5 optional (before the start date) group on the day screen --------- */
+.optional-group { margin-top: 4px; }
+.optional-group-hint { margin: -2px 0 6px; }
+.optional-group .hobby-card { border-style: dashed; }
+
+/* -- §2.3 ticket numbers ------------------------------------------------- */
+.ticket-number {
+  font-size: 11px; font-weight: 700; letter-spacing: 0.03em;
+  color: var(--text-3); font-variant-numeric: tabular-nums;
+  line-height: 1.1;
+}
+.ticket-number-readonly { margin: -2px 0 6px; }
+.ticket-number-label { font-weight: 700; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.ticket-prefix-input { text-transform: none; }
+
+/* -- §7 targets: no numeric goal + itemised tracking (items in a popup) --- */
+.targets-card .target-row.item-mode { align-items: center; }
+.target-row.no-goal .target-value { font-size: 14px; font-weight: 700; }
+.target-no-goal-label {
+  text-transform: uppercase; letter-spacing: 0.05em;
+  font-size: 10px; color: var(--text-3);
+}
+.target-show-items { white-space: nowrap; }
+.targets-card .target-row.item-mode .target-meta { flex-wrap: wrap; row-gap: 2px; }
+.targets-card .target-row.item-mode .target-value { white-space: nowrap; }
+.target-item-mode-row { align-items: center; }
+
+/* v15.2: the item list lives in a popup, never inline on the target card. */
+.target-items-dialog { max-width: 480px; }
+.target-items-body { display: flex; flex-direction: column; gap: 10px; }
+.target-items-list { display: flex; flex-direction: column; }
+.target-item-row {
+  display: flex; align-items: center; gap: 8px;
+  font-size: 13px; padding: 7px 0; border-top: 1px solid var(--border);
+}
+.target-item-row:first-child { border-top: none; }
+.target-item-row.editing {
+  background: var(--primary-soft); border-radius: 8px;
+  padding-left: 8px; padding-right: 8px;
+}
+.target-item-name {
+  flex: 1; min-width: 0; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; font-weight: 500;
+}
+.target-item-amount {
+  flex: 0 0 auto; font-weight: 700; color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+.target-item-edit, .target-item-remove { flex: 0 0 auto; font-size: 12px; color: var(--text-3); }
+.target-item-edit:hover { color: var(--primary-strong); }
+.target-item-remove:hover { color: var(--danger); }
+.target-items-empty { font-size: 12px; }
+.target-item-form {
+  display: flex; flex-direction: column; gap: 6px;
+  border-top: 1px solid var(--border); padding-top: 10px;
+}
+.target-item-form-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 124px;
+  gap: 10px;
+}
+.target-item-form-row .field { margin: 0; }
+.target-item-form-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.target-item-error { color: var(--danger); font-size: 11.5px; line-height: 1.4; }
+.target-item-error[hidden] { display: none; }
+/* `.btn` sets display:inline-flex, which would override the hidden attribute. */
+.target-item-cancel-edit[hidden] { display: none; }
+.target-items-total {
+  font-size: 12.5px; font-weight: 700; color: var(--text-2);
+  font-variant-numeric: tabular-nums; padding-top: 2px;
+}
+@media (max-width: 420px) {
+  .target-item-form-row { grid-template-columns: minmax(0, 1fr) 104px; gap: 8px; }
+}
+
+/* -- §9 bounded board columns with an internally scrolling ticket list --- */
+.board-column {
+  height: calc(100vh - 230px);
+  height: calc(100dvh - 230px);
+  min-height: 320px;
+  max-height: 900px;
+}
+.board-column-head { flex: 0 0 auto; }
+.board-tickets {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  flex: 1 1 auto;
+  min-height: 0;
+  padding-right: 2px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--surface-2) transparent;
+}
+.board-tickets::-webkit-scrollbar { width: 6px; }
+.board-tickets::-webkit-scrollbar-thumb { background: var(--surface-2); border-radius: 99px; }
+.board-tickets::-webkit-scrollbar-track { background: transparent; }
+.board-add { flex: 0 0 auto; }
+@media (max-width: 899px) {
+  /* Same horizontal board on mobile; only the ticket list scrolls inside. */
+  .board-column { height: calc(100vh - 250px); height: calc(100dvh - 250px); }
+}
+
+/* v15 §5: "optional" hint appended to a hobby card rendered before its start. */
+.optional-card-hint { margin-top: 6px; font-size: 11px; color: var(--text-3); }
