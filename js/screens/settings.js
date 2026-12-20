@@ -23,7 +23,8 @@ import {
 } from '../store.js';
 import {
   backupNow, deleteAttachment, deleteBackups, fetchAttachment, getBackup, isBackupRulesError,
-  listBackups, restoreBackup, uploadAttachment, currentAuthUid,
+  listBackups, restoreBackup, uploadAttachment, currentAuthUid, canWriteAs,
+  ACCOUNT_CHANGED_MESSAGE, isAccountChangedError,
 } from '../firebase.js';
 import {
   attachmentRefs, base64ToBytes, bytesToBase64, createManagementArchive, looksLikeZipFile,
@@ -129,8 +130,8 @@ async function importManagementZip(file) {
     onConfirm: async () => {
       const uid = currentAuthUid() || (store.mode === 'demo' ? 'demo' : null);
       if (!uid) { toast('Sign in first', 'error'); return false; }
-      if (store.mode === 'live' && store.dataUid !== uid) {
-        toast('Your account changed in another tab — reload the page first', 'error');
+      if (store.mode === 'live' && (!backupsLive() || store.dataUid !== uid)) {
+        backupBlockedToast();
         return false;
       }
       const uploaded = [];
@@ -155,11 +156,11 @@ async function importManagementZip(file) {
             await deleteAttachment(uid, id);
           } catch { /* best effort */ }
         }
-        toast(`Could not upload the files: ${err?.message || err}`, 'error');
+        toast(isAccountChangedError(err) ? ACCOUNT_CHANGED_MESSAGE : `Could not upload the files: ${err?.message || err}`, 'error');
         return false; // keep the dialog open
       }
-      await applyExplicitReplacement(DOMAINS.MANAGEMENT, () => importManagementData(parsed.snapshot), `Management data imported with ${count} file${count === 1 ? '' : 's'}`);
-      return true;
+      // Returns false when the account changed while the files were uploading.
+      return applyExplicitReplacement(DOMAINS.MANAGEMENT, () => importManagementData(parsed.snapshot), `Management data imported with ${count} file${count === 1 ? '' : 's'}`);
     },
   });
 }
@@ -395,12 +396,21 @@ function domainLabel(domain) {
   return domain === DOMAINS.HOBBY ? 'hobbies' : 'management';
 }
 
+// V16 §4.3/R4: cloud backup actions are only live while the loaded data
+// (`store.dataUid`) still belongs to the actual Firebase auth account and the
+// cached store user. A stale/frozen tab disables them instead of writing to the
+// wrong (or previous) account.
 function backupsLive() {
-  return store.mode === 'live' && Boolean(store.user?.uid);
+  return store.mode === 'live' && Boolean(store.dataUid) && canWriteAs(store.dataUid);
 }
 
 function backupUid() {
-  return store.user?.uid || '';
+  return backupsLive() ? store.dataUid : '';
+}
+
+/** Toast for a cloud backup action attempted from a stale/frozen tab. */
+function backupBlockedToast() {
+  toast(store.mode === 'live' ? ACCOUNT_CHANGED_MESSAGE : 'Sign in to create cloud backups.', 'error');
 }
 
 function reasonLabel(reason, local = false) {
@@ -477,7 +487,11 @@ async function loadBackups(domain, { force = false } = {}) {
 
 function backupPanelSub(domain) {
   const panel = backupPanels[domain];
-  if (!backupsLive()) return 'Sign in to manage versioned cloud backups. Local backups are listed below.';
+  if (!backupsLive()) {
+    return store.mode === 'live'
+      ? ACCOUNT_CHANGED_MESSAGE
+      : 'Sign in to manage versioned cloud backups. Local backups are listed below.';
+  }
   if (panel.cloudUnavailable) return 'Cloud backups are unavailable until the updated Firestore rules are deployed. Sync still works; local backups below are unaffected.';
   if (panel.loading && !panel.at) return 'Loading backups…';
   if (panel.error) return `Could not read cloud backups: ${panel.error}`;
@@ -606,6 +620,13 @@ function confirmDeleteSelected(domain, kind) {
         label: `Delete ${ids.length}`,
         kind: 'danger',
         onClick: async () => {
+          // Cloud deletion is a direct write: refuse when the account changed.
+          if (cloud && !backupsLive()) {
+            backupBlockedToast();
+            selected.clear();
+            requestRender();
+            return;
+          }
           try {
             const result = cloud
               ? await deleteBackups(backupUid(), domain, ids)
@@ -751,7 +772,13 @@ function backupGroup(domain) {
 
 /** Safety backup of the current cloud copy before a clear; false aborts it. */
 async function createSafetyBackup(domain) {
-  if (!backupsLive()) return true;
+  if (store.mode !== 'live') return true; // demo: nothing cloud-side to protect
+  if (!backupsLive()) {
+    // V16: the account changed in another tab — abort the clear/import instead
+    // of replacing local data that can no longer be published to the cloud.
+    backupBlockedToast();
+    return false;
+  }
   try {
     await backupNow(backupUid(), domain, BACKUP_REASONS.MANUAL);
     return true;
@@ -769,6 +796,12 @@ async function createSafetyBackup(domain) {
  * flush immediately, then clear the one-shot bypass whatever happened.
  */
 async function applyExplicitReplacement(domain, applyFn, successMessage) {
+  // V16: an import/clear/local-restore replaces loaded data and publishes it;
+  // refuse when the tab is no longer the active account for that data.
+  if (store.mode === 'live' && !backupsLive()) {
+    backupBlockedToast();
+    return false;
+  }
   beginDestructiveWrite(domain, { reason: BACKUP_REASONS.PRE_IMPORT, forceBackup: true });
   try {
     applyFn();
@@ -785,7 +818,7 @@ async function applyExplicitReplacement(domain, applyFn, successMessage) {
 
 async function backupNowAction(domain) {
   if (!backupsLive()) {
-    toast('Sign in to create cloud backups.');
+    backupBlockedToast();
     return;
   }
   const label = domainLabel(domain);
@@ -813,8 +846,19 @@ function confirmRestoreRemote(domain, entry) {
         label: 'Restore',
         kind: 'danger',
         onClick: async () => {
+          // V16 R4: restoring writes the live doc directly — only for the
+          // account that still owns the loaded data.
+          if (!backupsLive()) {
+            backupBlockedToast();
+            return;
+          }
           try {
             const result = await restoreBackup(backupUid(), domain, entry.id);
+            // Re-check before adopting the restored snapshot locally.
+            if (!backupsLive() || store.dataUid !== backupUid()) {
+              backupBlockedToast();
+              return;
+            }
             store.pullOnly(domain, result.snapshot);
             toast(`${label} restored from backup`);
             await loadBackups(domain, { force: true });
@@ -828,6 +872,10 @@ function confirmRestoreRemote(domain, entry) {
 }
 
 async function downloadRemoteBackup(domain, entry) {
+  if (!backupsLive()) {
+    backupBlockedToast();
+    return;
+  }
   try {
     const backup = await getBackup(backupUid(), domain, entry.id);
     if (!backup || !backup.snapshot) {

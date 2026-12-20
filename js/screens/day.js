@@ -1,13 +1,15 @@
 // Day screen: a full day — hobbies for that date, rating, notes, activity and
 // editable tasks (past days included, exactly like the phone's day editor).
 
-import { h, dialog } from '../dom.js';
+import { h, dialog, toast } from '../dom.js';
 import { icon } from '../icons.js';
 import { fullDateLabel, todayKey, minutesToLabel } from '../dates.js';
-import { TYPES, showsOn, todosFor } from '../logic.js';
+import { TYPES, isTodoCanceled, showsOn, todosFor } from '../logic.js';
 import { checkButton, emptyHint, groupLabel, header, hobbyCard } from '../components.js';
 import { dayDetail } from '../dayview.js';
-import { deleteTodo, hijriAdjustments, store, toggleTodo } from '../store.js';
+import {
+  deleteTodo, hijriAdjustments, setTodoCanceled, store, toggleTodo,
+} from '../store.js';
 import { gregorianDateLabel } from '../date-picker.js';
 import { hijriShortLabel } from '../hijri.js';
 import { openTaskEditor } from '../screens/task-editor.js';
@@ -25,14 +27,60 @@ function optionalHobbyCard(db, hobby, key) {
   return card;
 }
 
+function todoTitle(todo) {
+  const time = todo.timeMinutes != null
+    ? `${minutesToLabel(todo.timeMinutes)}${todo.endTimeMinutes != null ? ` – ${minutesToLabel(todo.endTimeMinutes)}` : ''} · `
+    : '';
+  return `${time}${todo.title}`;
+}
+
+function deleteTaskButton(todo) {
+  return h('button', {
+    class: 'plan-edit',
+    style: { color: 'var(--danger)' },
+    'aria-label': 'Delete task',
+    title: 'Delete task',
+    onclick: () => dialog({
+      title: 'Delete task?',
+      body: `“${todo.title}” will be removed from this day.`,
+      actions: [
+        { label: 'Cancel', kind: 'ghost' },
+        { label: 'Delete', kind: 'danger', onClick: () => deleteTodo(todo.id) },
+      ],
+    }),
+    html: icon('trash', 15).outerHTML,
+  });
+}
+
 function taskRow(todo, key) {
-  return h('div', { class: 'task-row' },
+  // v16 §1.3: a canceled task is a read-only row — Canceled badge + cancel
+  // comment + Undo; no checkbox/edit until it is restored.
+  if (isTodoCanceled(todo)) {
+    const cancelComment = String(todo.cancelComment || '').trim();
+    return h('div', { class: 'task-row canceled', 'data-todo-id': String(todo.id) },
+      h('div', { class: 'task-canceled-main' },
+        h('div', { class: 'task-canceled-title' },
+          h('span', { class: 'task-title canceled', text: todoTitle(todo) }),
+          h('span', { class: 'badge badge-danger canceled-badge', text: 'Canceled' })),
+        cancelComment
+          ? h('div', { class: 'canceled-comment', text: `“${cancelComment}”` })
+          : null),
+      h('button', {
+        type: 'button',
+        class: 'btn btn-outline btn-sm undo-cancel-btn',
+        text: 'Undo',
+        onclick: () => { setTodoCanceled(todo.id, false); toast('Task restored'); },
+      }),
+      deleteTaskButton(todo),
+    );
+  }
+  return h('div', { class: 'task-row', 'data-todo-id': String(todo.id) },
     checkButton({ checked: todo.done, onToggle: () => toggleTodo(todo.id, !todo.done) }),
     h('button', {
       class: `task-title ${todo.done ? 'done' : ''}`,
       style: { textAlign: 'left', padding: 0, background: 'none' },
       onclick: () => openTaskEditor({ date: key, todo }),
-      text: `${todo.timeMinutes != null ? `${minutesToLabel(todo.timeMinutes)}${todo.endTimeMinutes != null ? ` – ${minutesToLabel(todo.endTimeMinutes)}` : ''} · ` : ''}${todo.title}`,
+      text: todoTitle(todo),
     }),
     h('button', {
       class: 'plan-edit',
@@ -41,21 +89,7 @@ function taskRow(todo, key) {
       onclick: () => openTaskEditor({ date: key, todo }),
       html: icon('pencil', 15).outerHTML,
     }),
-    h('button', {
-      class: 'plan-edit',
-      style: { color: 'var(--danger)' },
-      'aria-label': 'Delete task',
-      title: 'Delete task',
-      onclick: () => dialog({
-        title: 'Delete task?',
-        body: `“${todo.title}” will be removed from this day.`,
-        actions: [
-          { label: 'Cancel', kind: 'ghost' },
-          { label: 'Delete', kind: 'danger', onClick: () => deleteTodo(todo.id) },
-        ],
-      }),
-      html: icon('trash', 15).outerHTML,
-    }),
+    deleteTaskButton(todo),
   );
 }
 

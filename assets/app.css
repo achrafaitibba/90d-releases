@@ -1810,3 +1810,61 @@ button.ticket-card-attachment-image:hover { border-color: var(--primary); }
 
 /* v15 §5: "optional" hint appended to a hobby card rendered before its start. */
 .optional-card-hint { margin-top: 6px; font-size: 11px; color: var(--text-3); }
+
+/* =========================================================================
+   V16 additions (canceled rows visibility, subtask alarm chips, Alarms today,
+   day-before rows; form controls live in forms.css).
+   ========================================================================= */
+
+/* -- §1.3 canceled rows: day summary / edit day / plan rows --------------- */
+.log-line.canceled { opacity: 0.95; }
+.log-line.canceled .log-head { align-items: center; }
+.log-line.canceled .log-name { color: var(--text-2); }
+.log-line.canceled .canceled-comment { padding-left: 0; margin-top: 3px; }
+.log-line.canceled .log-comment { padding-left: 0; }
+.log-todo-row { align-items: center; }
+.log-todo-row.canceled { align-items: flex-start; }
+.log-todo-row.canceled .plan-text { color: var(--text-2); }
+.log-todo-title-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.log-todo-title-line .plan-text { flex: 0 1 auto; }
+.log-todo-row .canceled-comment { margin-top: 2px; }
+
+.task-row.canceled { align-items: flex-start; }
+.task-canceled-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.task-canceled-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.task-canceled-title .task-title { flex: 0 1 auto; font-weight: 600; }
+.task-row.canceled .task-title { color: var(--text-2); }
+.task-row.canceled .undo-cancel-btn { flex: 0 0 auto; }
+.task-row.canceled .plan-edit { flex: 0 0 auto; }
+
+.plan-row.canceled { align-items: flex-start; }
+.plan-text.canceled-text { display: flex; flex-direction: column; gap: 2px; }
+.plan-canceled-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.plan-title-text { font-size: 14px; color: var(--text-2); }
+.plan-text.canceled-text .canceled-comment { margin-top: 0; }
+.plan-row.canceled .plan-edit { flex: 0 0 auto; }
+
+/* -- §3.1/§5 subtask alarm-time chip on hobby-card subtask rows ----------- */
+.subtask-alarm-chip {
+  flex: 0 0 auto;
+  font-size: 10.5px; font-weight: 700; line-height: 1.2;
+  color: var(--text-2); background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 99px; padding: 1px 7px;
+  font-variant-numeric: tabular-nums;
+}
+.subtask-row.checked .subtask-alarm-chip { color: var(--text-3); }
+
+/* -- §3.4 Alarms today dialog --------------------------------------------- */
+.alarm-list { display: flex; flex-direction: column; text-align: left; }
+.alarm-row {
+  display: flex; align-items: center; gap: 10px;
+  padding: 5px 0; border-top: 1px solid var(--border);
+}
+.alarm-row:first-child { border-top: none; }
+.alarm-icon { flex: 0 0 auto; width: 24px; text-align: center; font-size: 18px; line-height: 1; }
+.alarm-main { flex: 1; min-width: 0; }
+.alarm-title { font-size: 13.5px; font-weight: 600; line-height: 1.3; color: var(--text); overflow-wrap: anywhere; }
+.alarm-detail { font-size: 11.5px; line-height: 1.3; margin-top: 1px; }
+.alarm-time { flex: 0 0 auto; font-variant-numeric: tabular-nums; }
+.alarm-hint { margin: 0 0 8px; text-align: left; line-height: 1.45; }

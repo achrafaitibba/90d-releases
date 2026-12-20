@@ -140,6 +140,40 @@ const nullableMinutes = (v) => {
   return Number.isFinite(n) && n >= 0 && n < 1440 ? n : null;
 };
 
+// v16 §2.1: day-before reminders — days 0..7, clock time 0..1439. Both fields
+// are off together: days == 0 or an invalid/absent time -> {0, null}.
+export const DAY_BEFORE_MAX_DAYS = 7;
+export const DAY_BEFORE_DEFAULT_DAYS = 1;
+export const DAY_BEFORE_DEFAULT_TIME = 1200; // 20:00
+
+/**
+ * Normalise a `(dayBeforeDays, dayBeforeTimeMinutes)` pair (parse + save).
+ * Clamps days to 0..7, accepts an integer minute 0..1439 or `'HH:MM'`-free
+ * numeric input, and turns both fields off when either is missing/invalid.
+ */
+export function normaliseDayBefore(days, time) {
+  let dayCount = 0;
+  if (typeof days !== 'boolean') {
+    const d = Number(days);
+    if (Number.isFinite(d)) dayCount = Math.min(DAY_BEFORE_MAX_DAYS, Math.max(0, Math.trunc(d)));
+  }
+  const minute = (typeof time === 'number' || typeof time === 'string') ? nullableMinutes(time) : null;
+  if (dayCount === 0 || minute == null) return { dayBeforeDays: 0, dayBeforeTimeMinutes: null };
+  return { dayBeforeDays: dayCount, dayBeforeTimeMinutes: minute };
+}
+
+/** Wire form of one subtask (`alarmTimeMinutes` -1 = no alarm, v16 §3.1). */
+export function subtaskToWire(s) {
+  const alarm = nullableMinutes(s?.alarmTimeMinutes);
+  return {
+    id: s.id,
+    hobbyId: s.hobbyId,
+    name: s.name,
+    position: s.position,
+    alarmTimeMinutes: alarm == null ? -1 : alarm,
+  };
+}
+
 // ------------------------------------------------------------------- database
 
 export function emptyDb() {
@@ -231,6 +265,7 @@ function parseHobby(raw) {
       target: m.target == null || num(m.target, -1) < 0 ? null : num(m.target),
     }))
     : [{ unit: raw.unit || 'MINUTES', customUnit: raw.customUnit || null, target: raw.target == null || num(raw.target, -1) < 0 ? null : num(raw.target) }];
+  const dayBefore = normaliseDayBefore(raw.dayBeforeDays, raw.dayBeforeTimeMinutes);
   return {
     id: num(raw.id, 0),
     name: raw.name || '',
@@ -258,6 +293,9 @@ function parseHobby(raw) {
     cancellable: Boolean(raw.cancellable),
     // v15: the hobby only counts from this day on (legacy -> 2026-11-21).
     startDate: sanitiseHobbyStartDate(raw.startDate),
+    // v16 §2.1: optional reminder N days before each occurrence.
+    dayBeforeDays: dayBefore.dayBeforeDays,
+    dayBeforeTimeMinutes: dayBefore.dayBeforeTimeMinutes,
   };
 }
 
@@ -316,6 +354,8 @@ export function parseSnapshot(data) {
     hobbyId: num(s.hobbyId),
     name: s.name || '',
     position: num(s.position, 0),
+    // v16 §3.1: per-subtask alarm clock time (null = plain checklist row).
+    alarmTimeMinutes: nullableMinutes(s.alarmTimeMinutes),
   }));
   db.logs = (data?.logs || []).map(parseLog).filter(Boolean);
   for (const r of data?.reviews || []) {
@@ -328,19 +368,25 @@ export function parseSnapshot(data) {
       updatedAt: num(r.updatedAt, 0),
     });
   }
-  db.todos = (data?.todos || []).map((t) => ({
-    id: num(t.id),
-    date: t.date,
-    title: t.title || '',
-    hobbyId: num(t.hobbyId, -1) >= 0 ? num(t.hobbyId) : null,
-    timeMinutes: nullableMinutes(t.timeMinutes),
-    endTimeMinutes: nullableMinutes(t.endTimeMinutes),
-    preReminderMinutes: num(t.preReminderMinutes, 10),
-    done: Boolean(t.done),
-    comment: t.comment || '',
-    canceled: Boolean(t.canceled),
-    cancelComment: t.cancelComment || '',
-  }));
+  db.todos = (data?.todos || []).map((t) => {
+    const dayBefore = normaliseDayBefore(t.dayBeforeDays, t.dayBeforeTimeMinutes);
+    return {
+      id: num(t.id),
+      date: t.date,
+      title: t.title || '',
+      hobbyId: num(t.hobbyId, -1) >= 0 ? num(t.hobbyId) : null,
+      timeMinutes: nullableMinutes(t.timeMinutes),
+      endTimeMinutes: nullableMinutes(t.endTimeMinutes),
+      preReminderMinutes: num(t.preReminderMinutes, 10),
+      done: Boolean(t.done),
+      comment: t.comment || '',
+      canceled: Boolean(t.canceled),
+      cancelComment: t.cancelComment || '',
+      // v16 §2.1: optional reminder N days before the task date.
+      dayBeforeDays: dayBefore.dayBeforeDays,
+      dayBeforeTimeMinutes: dayBefore.dayBeforeTimeMinutes,
+    };
+  });
   for (const c of data?.comments || []) {
     if (!c || c.hobbyId == null || !c.date) continue;
     db.comments.set(`${num(c.hobbyId)}|${c.date}`, {
@@ -509,6 +555,7 @@ export function commentToWire(c) {
 }
 
 export function hobbyToWire(h) {
+  const dayBefore = normaliseDayBefore(h.dayBeforeDays, h.dayBeforeTimeMinutes);
   return {
     id: h.id,
     name: h.name,
@@ -537,10 +584,14 @@ export function hobbyToWire(h) {
     cancellable: Boolean(h.cancellable),
     // v15: required-ness floor (legacy records get the migration default).
     startDate: sanitiseHobbyStartDate(h.startDate),
+    // v16 §2.1: day-before reminder (wire -1 = no time; both fields off together).
+    dayBeforeDays: dayBefore.dayBeforeDays,
+    dayBeforeTimeMinutes: dayBefore.dayBeforeTimeMinutes == null ? -1 : dayBefore.dayBeforeTimeMinutes,
   };
 }
 
 export function todoToWire(t) {
+  const dayBefore = normaliseDayBefore(t.dayBeforeDays, t.dayBeforeTimeMinutes);
   return {
     id: t.id,
     date: t.date,
@@ -553,6 +604,9 @@ export function todoToWire(t) {
     comment: t.comment || '',
     canceled: Boolean(t.canceled),
     cancelComment: t.cancelComment || '',
+    // v16 §2.1: day-before reminder (wire -1 = no time; both fields off together).
+    dayBeforeDays: dayBefore.dayBeforeDays,
+    dayBeforeTimeMinutes: dayBefore.dayBeforeTimeMinutes == null ? -1 : dayBefore.dayBeforeTimeMinutes,
   };
 }
 
@@ -724,7 +778,7 @@ export function serializeHobbySnapshot(db) {
     hijriAdjustments: hijriAdjustmentsToWire(db.hijriAdjustments),
     hijriAdjustmentsUpdatedAt: Math.max(0, Number(db.hijriAdjustmentsUpdatedAt) || 0),
     hobbies: db.hobbies.map(hobbyToWire),
-    subtasks: db.subtasks.map((s) => ({ id: s.id, hobbyId: s.hobbyId, name: s.name, position: s.position })),
+    subtasks: db.subtasks.map(subtaskToWire),
     logs: db.logs.map(logToWire),
     reviews: [...db.reviews.values()].map(reviewToWire),
     todos: db.todos.map(todoToWire),
@@ -773,7 +827,7 @@ export function serializeSnapshot(db) {
     hijriAdjustments: hijriAdjustmentsToWire(db.hijriAdjustments),
     hijriAdjustmentsUpdatedAt: Math.max(0, Number(db.hijriAdjustmentsUpdatedAt) || 0),
     hobbies: db.hobbies.map(hobbyToWire),
-    subtasks: db.subtasks.map((s) => ({ id: s.id, hobbyId: s.hobbyId, name: s.name, position: s.position })),
+    subtasks: db.subtasks.map(subtaskToWire),
     logs: db.logs.map(logToWire),
     reviews: [...db.reviews.values()].map(reviewToWire),
     todos: db.todos.map(todoToWire),

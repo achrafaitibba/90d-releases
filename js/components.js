@@ -292,6 +292,14 @@ function subtaskRows(db, hobby, key) {
   },
   checkButton({ checked: done.has(s.id), small: true, onToggle: () => toggleSubtask(hobby.id, s.id, key) }),
   h('span', { class: 'subtask-name', text: s.name }),
+  // v16 §3.1/§5: a timed subtask shows its alarm time as a small chip.
+  s.alarmTimeMinutes != null
+    ? h('span', {
+      class: 'subtask-alarm-chip',
+      title: `Subtask alarm ${minutesToLabel(s.alarmTimeMinutes)}`,
+      text: minutesToLabel(s.alarmTimeMinutes),
+    })
+    : null,
   )));
 }
 
@@ -323,7 +331,11 @@ function subtitle(db, hobby, key) {
     const n = sessionLogs(db, hobby.id, key).filter((l) => l.done).length;
     return n > 0 ? `${n} session${n > 1 ? 's' : ''} today` : 'No schedule';
   }
-  const line = scheduleLine(hobby);
+  // v16 §3.1/§5: a SUBTASKS hobby has per-subtask alarms, never one hobby time
+  // (a legacy hobby-level reminder must not be shown as "the" alarm here).
+  const line = scheduleLine(hobby.type === TYPES.SUBTASKS
+    ? { ...hobby, reminderMinutes: null, endTimeMinutes: null }
+    : hobby);
   if (hobby.type === TYPES.SUBTASKS) {
     const subs = subtasksOf(db, hobby.id);
     return subs.length ? `${line} · ${subs.length} subtasks` : line;

@@ -15,6 +15,7 @@ import {
   inheritTicketAttachments,
   TARGET_ITEM_NAME_MAX, normaliseTargetItems,
   normaliseTicketNumbers, sanitiseHobbyStartDate, sanitiseTicketPrefix,
+  normaliseDayBefore,
 } from './snapshot.js';
 import { attachmentsToWire } from './attachments.js';
 import { todayKey } from './dates.js';
@@ -23,6 +24,11 @@ import { hijriAdjustmentsToWire, parseHijriAdjustments } from './hijri.js';
 
 const listeners = new Set();
 const DOMAIN_LIST = [DOMAINS.HOBBY, DOMAINS.MANAGEMENT];
+
+// V16 §4.2/§4.3: a publish is refused when the browser-wide Firebase session no
+// longer belongs to the account that owns the pending edits. The error is
+// surfaced (never swallowed) so the user reloads instead of losing/leaking data.
+export const ACCOUNT_CHANGED_MESSAGE = 'Your account changed in another tab — reload the page before saving.';
 const DOMAIN_STATE = () => ({
   base: null,          // last snapshot both sides agreed on (wire)
   dirty: false,
@@ -372,6 +378,9 @@ export const store = {
   onPublishHobbies: null,   // (base, local) => Promise<merged>
   onPublishManagement: null,
   onSignOut: null,
+  // V16 §4.3: function slot set by main.js (`() => currentAuthUid()`); null =
+  // no cross-tab auth guard wired (demo/unit tests keep their old behavior).
+  authUid: null,
   refreshHobbies: null,
   refreshManagement: null,
   idCounter: 0,
@@ -578,6 +587,25 @@ export const store = {
       store.emit();
       return;
     }
+    // V16 §4.3: the persisted Firebase session is the browser-wide source of
+    // truth. If another tab signed out or switched accounts, refuse the write,
+    // keep the pending edits (dirty) and surface the clear error — do not wipe
+    // the state silently and do not schedule a retry loop.
+    if (typeof store.authUid === 'function') {
+      let liveAuthUid = null;
+      try {
+        liveAuthUid = store.authUid();
+      } catch {
+        liveAuthUid = null;
+      }
+      if (liveAuthUid !== publishUid) {
+        clearTimeout(publishTimers[domain]);
+        publishTimers[domain] = null;
+        state.publishError = ACCOUNT_CHANGED_MESSAGE;
+        store.emit();
+        return;
+      }
+    }
     const publisher = domain === DOMAINS.MANAGEMENT ? store.onPublishManagement : store.onPublishHobbies;
     if (!publisher || state.publishing) return;
     if (!state.dirty) return;
@@ -654,6 +682,11 @@ export async function flushPublish() {
 
 /** Reset account-scoped state (sign-out / account switch). */
 export function resetLocalState() {
+  // V16 §4.3: pending publish timers must never fire for the next account.
+  for (const domain of DOMAIN_LIST) {
+    clearTimeout(publishTimers[domain]);
+    publishTimers[domain] = null;
+  }
   store.db = emptyDb();
   store.dataUid = null;
   for (const domain of DOMAIN_LIST) store.domains[domain] = DOMAIN_STATE();
@@ -698,6 +731,10 @@ export function blankHobbyDraft(overrides = {}) {
     reminderMinutes: null,
     endTimeMinutes: null,
     preReminderMinutes: 10,
+    // v16 §2.1: day-before reminder — off by default; enabling in the UI
+    // defaults to 1 day before at 20:00 (DAY_BEFORE_DEFAULT_DAYS / _TIME).
+    dayBeforeDays: 0,
+    dayBeforeTimeMinutes: null,
     alarmEnabled: true,
     allowMultipleSessions: false,
     alsoOccasional: false,
@@ -705,15 +742,89 @@ export function blankHobbyDraft(overrides = {}) {
     showChallengeStreak: true,
     showCounter: true,
     cancellable: false,
+    // v16 §3.1: subtask drafts carry an optional alarm time. Preferred shape:
+    // `subtasks: [{ name, alarmTimeMinutes }]`; the legacy parallel
+    // `subtaskNames` + `subtaskAlarmTimes` (or plain `subtaskNames`) still works.
+    subtasks: [],
     subtaskNames: [],
+    subtaskAlarmTimes: [],
     ...overrides,
   };
+}
+
+/** Draft clock minute (number, numeric string or 'HH:MM') -> 0..1439 | null. */
+function draftMinute(value) {
+  if (value == null || value === '' || typeof value === 'boolean') return null;
+  if (typeof value === 'string') {
+    const hm = /^(\d{1,2}):(\d{2})$/.exec(value.trim());
+    if (hm) {
+      const minutes = (Number(hm[1]) * 60) + Number(hm[2]);
+      return minutes >= 0 && minutes < 1440 ? minutes : null;
+    }
+  }
+  const n = Number(value);
+  return Number.isFinite(n) && n >= 0 && n < 1440 ? Math.trunc(n) : null;
+}
+
+/**
+ * v16 §3.1: normalise the draft's subtasks into `{name, alarmTimeMinutes,
+ * timeSpecified}` rows. `timeSpecified` distinguishes "the form sent a time
+ * (possibly empty = clear)" from "the caller knows nothing about times" (old
+ * forms) so a save never wipes stored alarm times by accident.
+ * Accepts `subtasks: [{name, alarmTimeMinutes}]`, `subtaskNames` (strings or
+ * objects) and the legacy parallel `subtaskAlarmTimes`.
+ */
+function normaliseSubtaskDrafts(draft) {
+  let rows = [];
+  if (Array.isArray(draft.subtasks) && draft.subtasks.length) {
+    rows = draft.subtasks.map((item) => (item && typeof item === 'object'
+      ? {
+        name: String(item.name ?? ''),
+        timeSpecified: Object.prototype.hasOwnProperty.call(item, 'alarmTimeMinutes'),
+        alarmTimeMinutes: item.alarmTimeMinutes,
+      }
+      : { name: String(item ?? ''), timeSpecified: false, alarmTimeMinutes: null }));
+  } else if (Array.isArray(draft.subtaskNames)) {
+    const parallelTimes = Array.isArray(draft.subtaskAlarmTimes) && draft.subtaskAlarmTimes.length
+      ? draft.subtaskAlarmTimes : null;
+    rows = draft.subtaskNames.map((item, index) => {
+      if (item && typeof item === 'object') {
+        return {
+          name: String(item.name ?? ''),
+          timeSpecified: Object.prototype.hasOwnProperty.call(item, 'alarmTimeMinutes'),
+          alarmTimeMinutes: item.alarmTimeMinutes,
+        };
+      }
+      return {
+        name: String(item ?? ''),
+        timeSpecified: parallelTimes != null,
+        alarmTimeMinutes: parallelTimes ? parallelTimes[index] : null,
+      };
+    });
+  }
+  return rows
+    .map((row) => ({ ...row, name: row.name.trim() }))
+    .filter((row) => row.name)
+    .map((row) => ({
+      name: row.name,
+      timeSpecified: row.timeSpecified,
+      alarmTimeMinutes: row.timeSpecified ? draftMinute(row.alarmTimeMinutes) : null,
+    }));
 }
 
 /** Apply the same normalisation rules as the Android create/edit screen. */
 function normaliseHobbyDraft(draft) {
   const type = draft.type;
-  const trimmedSubtasks = (draft.subtaskNames || []).map((s) => s.trim()).filter(Boolean);
+  const isSubtasks = type === TYPES.SUBTASKS;
+  const wantsSubtasks = isSubtasks || type === TYPES.COMMON_TASKS;
+  const draftSubtasks = wantsSubtasks ? normaliseSubtaskDrafts(draft) : [];
+  const dayBefore = normaliseDayBefore(draft.dayBeforeDays, draft.dayBeforeTimeMinutes);
+  // v16 §3.1: SUBTASKS alarms are per-subtask; the hobby-level single reminder
+  // is cleared on every save so removing all subtask times can never resurrect
+  // a stale reminder. COMMON_TASKS keeps its single reminder.
+  const reminderMinutes = isSubtasks || draft.reminderMinutes == null
+    ? null
+    : Number(draft.reminderMinutes);
   return {
     name: (draft.name || '').trim(),
     icon: (draft.icon || '🏋️').trim() || '🏋️',
@@ -732,9 +843,12 @@ function normaliseHobbyDraft(draft) {
     specificRepeat: draft.specificDates?.length ? (draft.specificRepeat || 'OFF') : 'OFF',
     // v15 §5: invalid/legacy values migrate to the documented default.
     startDate: sanitiseHobbyStartDate(draft.startDate),
-    reminderMinutes: draft.reminderMinutes == null ? null : Number(draft.reminderMinutes),
-    endTimeMinutes: draft.reminderMinutes != null && draft.endTimeMinutes != null ? Number(draft.endTimeMinutes) : null,
+    reminderMinutes,
+    endTimeMinutes: reminderMinutes != null && draft.endTimeMinutes != null ? Number(draft.endTimeMinutes) : null,
     preReminderMinutes: Math.min(1440, Math.max(0, Number(draft.preReminderMinutes) || 0)),
+    // v16 §2.1: both fields off together when either is missing/invalid.
+    dayBeforeDays: dayBefore.dayBeforeDays,
+    dayBeforeTimeMinutes: dayBefore.dayBeforeTimeMinutes,
     alarmEnabled: Boolean(draft.alarmEnabled),
     allowMultipleSessions: Boolean(draft.allowMultipleSessions)
       && type !== TYPES.SUBTASKS && type !== TYPES.COMMON_TASKS,
@@ -743,7 +857,10 @@ function normaliseHobbyDraft(draft) {
     showChallengeStreak: type === TYPES.OCCASIONAL ? Boolean(draft.showChallengeStreak) : true,
     showCounter: Boolean(draft.showCounter),
     cancellable: Boolean(draft.cancellable),
-    subtaskNames: (type === TYPES.SUBTASKS || type === TYPES.COMMON_TASKS) ? trimmedSubtasks : [],
+    // Draft-only fields (never written onto the hobby record itself).
+    subtasks: draftSubtasks,
+    subtaskNames: draftSubtasks.map((row) => row.name),
+    subtaskAlarmTimes: draftSubtasks.map((row) => row.alarmTimeMinutes),
   };
 }
 
@@ -753,14 +870,28 @@ export function saveHobby(id, draft) {
   const startDate = draft?.startDate == null && existingHobby
     ? existingHobby.startDate
     : draft?.startDate;
-  const clean = normaliseHobbyDraft({ ...draft, startDate });
+  // v16 §2.1: old forms that don't know about day-before keep the stored value.
+  const dayBeforeOmitted = draft?.dayBeforeDays === undefined && draft?.dayBeforeTimeMinutes === undefined;
+  const dayBeforeDays = dayBeforeOmitted && existingHobby ? existingHobby.dayBeforeDays : draft?.dayBeforeDays;
+  const dayBeforeTimeMinutes = dayBeforeOmitted && existingHobby
+    ? existingHobby.dayBeforeTimeMinutes
+    : draft?.dayBeforeTimeMinutes;
+  const clean = normaliseHobbyDraft({
+    ...draft, startDate, dayBeforeDays, dayBeforeTimeMinutes,
+  });
   if (!clean.name) return null;
+  // Draft-only fields are reconciled into `subtasks` below; never store them on
+  // the hobby record itself.
+  const {
+    subtasks: draftSubtasks, subtaskNames: _subtaskNames, subtaskAlarmTimes: _subtaskAlarmTimes,
+    ...hobbyFields
+  } = clean;
   let savedId = id == null ? null : Number(id);
   mutate((db) => {
     if (savedId == null) {
       savedId = nextId();
       db.hobbies.push({
-        ...clean,
+        ...hobbyFields,
         id: savedId,
         sortOrder: (db.hobbies.reduce((max, h) => Math.max(max, h.sortOrder), -1)) + 1,
         createdAt: Date.now(),
@@ -768,21 +899,54 @@ export function saveHobby(id, draft) {
     } else {
       const hobby = db.hobbiesById.get(savedId);
       if (!hobby) return;
-      Object.assign(hobby, clean);
+      Object.assign(hobby, hobbyFields);
     }
-    // Reconcile subtasks by name so existing ids (and their logs) survive edits.
-    const existing = db.subtasks.filter((s) => s.hobbyId === savedId);
-    const byName = new Map(existing.map((s) => [s.name.trim().toLowerCase(), s]));
+    // Reconcile subtasks (v16: ids/logs and alarm times survive reorder/rename):
+    //  1. same trimmed name (case-insensitive) keeps its id;
+    //  2. a renamed row at the same position keeps its id;
+    //  3. a genuinely new row gets a new id;
+    //  4. unmatched old rows are removed (their logs become orphaned as before).
+    // Mirrors Android `SubtaskReconcile` + `SubtaskReconcile` times.
+    const existing = db.subtasks
+      .filter((s) => s.hobbyId === savedId)
+      .sort((a, b) => ((Number(a.position) || 0) - (Number(b.position) || 0)) || (a.id - b.id));
+    const used = new Set();
+    const plan = draftSubtasks.map((row) => ({ ...row, existingId: null }));
+    plan.forEach((row) => {
+      const match = existing.find((s) => !used.has(s.id)
+        && s.name.trim().toLowerCase() === row.name.toLowerCase());
+      if (match) {
+        used.add(match.id);
+        row.existingId = match.id;
+      }
+    });
+    plan.forEach((row, position) => {
+      if (row.existingId != null) return;
+      const candidate = existing.find((s) => !used.has(s.id) && Number(s.position) === position);
+      if (candidate) {
+        used.add(candidate.id);
+        row.existingId = candidate.id;
+      }
+    });
     const keep = new Set();
-    clean.subtaskNames.forEach((name, position) => {
-      const key = name.toLowerCase();
-      const found = byName.get(key);
+    plan.forEach((row, position) => {
+      const found = row.existingId != null ? existing.find((s) => s.id === row.existingId) : null;
       if (found) {
-        found.name = name;
+        found.name = row.name;
         found.position = position;
+        // v16 §3.1: only SUBTASKS keep alarm times; a draft that carries no
+        // time info (old forms) leaves the stored alarm untouched.
+        if (clean.type !== TYPES.SUBTASKS) found.alarmTimeMinutes = null;
+        else if (row.timeSpecified) found.alarmTimeMinutes = row.alarmTimeMinutes;
         keep.add(found.id);
       } else {
-        const created = { id: nextId(), hobbyId: savedId, name, position };
+        const created = {
+          id: nextId(),
+          hobbyId: savedId,
+          name: row.name,
+          position,
+          alarmTimeMinutes: clean.type === TYPES.SUBTASKS ? (row.timeSpecified ? row.alarmTimeMinutes : null) : null,
+        };
         db.subtasks.push(created);
         keep.add(created.id);
       }
@@ -829,6 +993,11 @@ export function saveTodo(todo) {
   const id = todo.id == null ? nextId() : Number(todo.id);
   mutate((db) => {
     const existing = db.todos.find((t) => t.id === id) || null;
+    // v16 §2.1: day-before reminder; undefined patch values keep what is stored.
+    const dayBefore = normaliseDayBefore(
+      todo.dayBeforeDays !== undefined ? todo.dayBeforeDays : (existing?.dayBeforeDays ?? 0),
+      todo.dayBeforeTimeMinutes !== undefined ? todo.dayBeforeTimeMinutes : (existing?.dayBeforeTimeMinutes ?? null),
+    );
     const record = {
       id,
       date: todo.date || todayKey(),
@@ -844,6 +1013,8 @@ export function saveTodo(todo) {
       cancelComment: todo.cancelComment !== undefined
         ? String(todo.cancelComment || '')
         : (existing?.cancelComment || ''),
+      dayBeforeDays: dayBefore.dayBeforeDays,
+      dayBeforeTimeMinutes: dayBefore.dayBeforeTimeMinutes,
     };
     if (!record.title) return;
     const index = db.todos.findIndex((t) => t.id === id);

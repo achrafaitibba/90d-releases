@@ -7,8 +7,10 @@ import { labelToMinutes, minutesToLabel, todayKey } from '../dates.js';
 import { dualDateLabel, openDualDatePicker } from '../date-picker.js';
 import {
   TYPES, UNIT_ORDER, unitLabel, WEIGHT_PRESETS, clampHobbyWeight, formatWeight,
+  legacySubtaskAlarmPlan,
 } from '../logic.js';
 import { header } from '../components.js';
+import { DAY_BEFORE_DEFAULT_DAYS, DAY_BEFORE_DEFAULT_TIME, DAY_BEFORE_MAX_DAYS } from '../snapshot.js';
 import { blankHobbyDraft, deleteHobby, hijriAdjustments, saveHobby, store } from '../store.js';
 import { goBack, navigate } from '../router.js';
 
@@ -25,6 +27,18 @@ const TYPE_OPTIONS = [
 ];
 
 function hobbyToDraft(hobby) {
+  const rawSubtasks = (store.db.subtasksByHobby.get(hobby.id) || [])
+    .slice()
+    .sort((a, b) => ((Number(a.position) || 0) - (Number(b.position) || 0)) || (a.id - b.id));
+  // v16 §3.2: a legacy single reminder on a SUBTASKS hobby prefills the first
+  // subtask on open; saving then clears the hobby-level reminder.
+  const legacyPlan = legacySubtaskAlarmPlan(hobby, rawSubtasks);
+  const subtasks = rawSubtasks.map((s) => ({
+    name: s.name,
+    alarmTimeMinutes: legacyPlan && legacyPlan.moveToSubtaskId === s.id
+      ? legacyPlan.timeMinutes
+      : (s.alarmTimeMinutes ?? null),
+  }));
   return {
     name: hobby.name,
     icon: hobby.icon,
@@ -39,6 +53,9 @@ function hobbyToDraft(hobby) {
     reminderMinutes: hobby.reminderMinutes,
     endTimeMinutes: hobby.endTimeMinutes,
     preReminderMinutes: hobby.preReminderMinutes,
+    // v16 §2.1: day-before reminder fields.
+    dayBeforeDays: hobby.dayBeforeDays ?? 0,
+    dayBeforeTimeMinutes: hobby.dayBeforeTimeMinutes ?? null,
     alarmEnabled: hobby.alarmEnabled,
     allowMultipleSessions: hobby.allowMultipleSessions,
     alsoOccasional: hobby.alsoOccasional,
@@ -46,7 +63,9 @@ function hobbyToDraft(hobby) {
     showChallengeStreak: hobby.showChallengeStreak,
     showCounter: hobby.showCounter,
     cancellable: Boolean(hobby.cancellable),
-    subtaskNames: (store.db.subtasksByHobby.get(hobby.id) || []).map((s) => s.name),
+    subtasks,
+    subtaskNames: subtasks.map((s) => s.name),
+    subtaskAlarmTimes: subtasks.map((s) => s.alarmTimeMinutes),
   };
 }
 
@@ -70,11 +89,12 @@ function textInput({ value = '', placeholder = '', type = 'text', maxlength = nu
   return input;
 }
 
-function switchRow({ title, sub, checked, onChange }) {
+function switchRow({ title, sub, checked, onChange, focus = null, className = '' }) {
   const btn = h('button', {
-    class: `switch ${checked ? 'on' : ''}`,
+    class: `switch ${className} ${checked ? 'on' : ''}`.trim(),
     role: 'switch',
     'aria-checked': checked ? 'true' : 'false',
+    'data-focus': focus,
     onclick: () => onChange(!checked),
   });
   return h('div', { class: 'form-row' },
@@ -352,7 +372,10 @@ export function hobbyFormScreen(rawId) {
       }
     }
 
-    // TIME
+    // TIME / REMINDERS (v16 §3.1/§5: SUBTASKS uses per-subtask alarms, so the
+    // single start/end time inputs are hidden; pre-alert + native alarm still
+    // apply to every subtask alarm)
+    const isSubtasksType = state.type === TYPES.SUBTASKS;
     const startInput = h('input', { class: 'form-input', type: 'time', value: minutesToLabel(state.reminderMinutes), style: { width: 'auto' } });
     startInput.addEventListener('input', () => { state.reminderMinutes = labelToMinutes(startInput.value); });
     const endInput = h('input', { class: 'form-input', type: 'time', value: minutesToLabel(state.endTimeMinutes), style: { width: 'auto' }, disabled: state.reminderMinutes == null });
@@ -360,16 +383,20 @@ export function hobbyFormScreen(rawId) {
     const preInput = textInput({ type: 'number', value: state.preReminderMinutes });
     preInput.style.width = '100px';
     preInput.addEventListener('input', () => { state.preReminderMinutes = Number(preInput.value) || 0; });
-    out.push(h('div', { class: 'card' },
-      h('div', { class: 'form-label', text: 'Start time / reminder' }),
-      h('div', { class: 'row', style: { gap: '8px', flexWrap: 'wrap' } },
-        startInput,
-        h('button', { class: 'btn btn-outline btn-sm', text: 'Clear', onclick: () => { state.reminderMinutes = null; state.endTimeMinutes = null; rerender(); } }),
-        endInput,
-      ),
+    out.push(h('div', { class: 'card time-card' },
+      h('div', { class: 'form-label', text: isSubtasksType ? 'Reminder & alarm' : 'Start time / reminder' }),
+      isSubtasksType
+        ? null
+        : h('div', { class: 'row', style: { gap: '8px', flexWrap: 'wrap' } },
+          startInput,
+          h('button', { class: 'btn btn-outline btn-sm', text: 'Clear', onclick: () => { state.reminderMinutes = null; state.endTimeMinutes = null; rerender(); } }),
+          endInput,
+        ),
       h('div', { class: 'row', style: { gap: '8px', marginTop: '10px', alignItems: 'center' } },
-        h('span', { class: 'form-help', text: 'Remind me before (minutes)' }), preInput),
-      h('div', { class: 'form-help', style: { marginTop: '6px' }, text: state.reminderMinutes != null ? 'An alert fires at this time (delivered by the phone).' : 'No reminder set.' }),
+        h('span', { class: 'form-help', text: isSubtasksType ? 'Pre-alert before each subtask alarm (minutes)' : 'Remind me before (minutes)' }), preInput),
+      h('div', { class: 'form-help', style: { marginTop: '6px' }, text: isSubtasksType
+        ? 'Each subtask can have its own alarm time below.'
+        : (state.reminderMinutes != null ? 'An alert fires at this time (delivered by the phone).' : 'No reminder set.') }),
       switchRow({
         title: 'Native alarm (this device)',
         sub: 'Alarm switches are per-device; the phone keeps its own.',
@@ -377,26 +404,110 @@ export function hobbyFormScreen(rawId) {
         onChange: (value) => { state.alarmEnabled = value; rerender(); },
       })));
 
-    // SUBTASKS
+    // DAY-BEFORE REMINDER (v16 §2.3/§5) — one reminder N days before, at a time.
+    const dayBeforeEnabled = Number(state.dayBeforeDays) > 0;
+    const dbDaysSelect = h('select', {
+      class: 'form-input day-before-days',
+      'data-focus': 'dayBeforeDays',
+      'aria-label': 'Days before',
+    }, Array.from({ length: DAY_BEFORE_MAX_DAYS }, (_, index) => index + 1).map((n) => h('option', {
+      value: String(n),
+      text: n === 1 ? '1 day before' : `${n} days before`,
+    })));
+    dbDaysSelect.value = String(dayBeforeEnabled
+      ? Math.min(DAY_BEFORE_MAX_DAYS, Math.max(1, Number(state.dayBeforeDays) || DAY_BEFORE_DEFAULT_DAYS))
+      : DAY_BEFORE_DEFAULT_DAYS);
+    dbDaysSelect.addEventListener('change', () => {
+      state.dayBeforeDays = Number(dbDaysSelect.value) || DAY_BEFORE_DEFAULT_DAYS;
+    });
+    const dbTimeInput = h('input', {
+      class: 'form-input day-before-time',
+      type: 'time',
+      'data-focus': 'dayBeforeTime',
+      'aria-label': 'Day-before reminder time',
+      value: minutesToLabel(dayBeforeEnabled && state.dayBeforeTimeMinutes != null
+        ? state.dayBeforeTimeMinutes
+        : DAY_BEFORE_DEFAULT_TIME),
+    });
+    dbTimeInput.addEventListener('input', () => {
+      state.dayBeforeTimeMinutes = labelToMinutes(dbTimeInput.value);
+    });
+    out.push(h('div', { class: 'card day-before-card' },
+      h('div', { class: 'form-label', text: 'Reminder days before' }),
+      switchRow({
+        title: 'Remind me before day',
+        sub: isSubtasksType
+          ? 'One reminder before the day itself (it lists the timed subtasks).'
+          : 'One reminder before the day itself, e.g. the evening before.',
+        checked: dayBeforeEnabled,
+        focus: 'dayBeforeToggle',
+        className: 'day-before-toggle',
+        onChange: (value) => {
+          if (value) {
+            state.dayBeforeDays = Number(state.dayBeforeDays) > 0
+              ? Number(state.dayBeforeDays)
+              : DAY_BEFORE_DEFAULT_DAYS;
+            state.dayBeforeTimeMinutes = state.dayBeforeTimeMinutes ?? DAY_BEFORE_DEFAULT_TIME;
+          } else {
+            state.dayBeforeDays = 0;
+            state.dayBeforeTimeMinutes = null;
+          }
+          rerender();
+        },
+      }),
+      dayBeforeEnabled
+        ? h('div', { class: 'day-before-controls' },
+          h('label', { class: 'day-before-field' },
+            h('span', { class: 'form-help', text: 'Days before' }), dbDaysSelect),
+          h('label', { class: 'day-before-field' },
+            h('span', { class: 'form-help', text: 'Time' }), dbTimeInput))
+        : null,
+      h('div', { class: 'form-help', text: dayBeforeEnabled
+        ? 'Rings on the Android app at this time, before the occurrence day.'
+        : 'No day-before reminder.' })));
+
+    // SUBTASKS (v16 §3.1/§5: each subtask gets an optional alarm time; COMMON_TASKS
+    // keeps its single hobby-level reminder and plain checklist rows)
     if (state.type === TYPES.SUBTASKS || state.type === TYPES.COMMON_TASKS) {
-      out.push(h('div', { class: 'card' },
+      const isSubtasks = state.type === TYPES.SUBTASKS;
+      const rows = state.subtasks.map((subtask, index) => {
+        const nameInput = textInput({ value: subtask.name, placeholder: index === 0 ? 'e.g. Fajr' : 'Another step' });
+        nameInput.addEventListener('input', () => { subtask.name = nameInput.value; });
+        let alarmInput = null;
+        if (isSubtasks) {
+          alarmInput = h('input', {
+            class: 'form-input subtask-alarm-input',
+            type: 'time',
+            'data-focus': `subtaskAlarm-${index}`,
+            'aria-label': `${subtask.name || 'Subtask'} alarm time`,
+            value: minutesToLabel(subtask.alarmTimeMinutes),
+          });
+          // Empty time = no alarm for this row (the store treats null as none).
+          alarmInput.addEventListener('input', () => {
+            subtask.alarmTimeMinutes = labelToMinutes(alarmInput.value);
+          });
+        }
+        return h('div', { class: `subtask-edit-row ${isSubtasks ? 'has-alarm' : ''}`, 'data-subtask-index': String(index) },
+          nameInput,
+          alarmInput,
+          h('button', {
+            class: 'plan-edit',
+            'aria-label': 'Remove subtask',
+            onclick: () => { state.subtasks.splice(index, 1); rerender(); },
+            html: icon('x', 15).outerHTML,
+          }));
+      });
+      out.push(h('div', { class: 'card subtasks-card' },
         h('div', { class: 'form-label', text: 'Subtasks' }),
-        h('div', { class: 'stack', style: { gap: '6px', marginTop: '6px' } }, state.subtaskNames.map((name, index) => {
-          const input = textInput({ value: name, placeholder: index === 0 ? 'e.g. Fajr' : 'Another step' });
-          input.addEventListener('input', () => { state.subtaskNames[index] = input.value; });
-          return h('div', { class: 'row', style: { gap: '8px' } }, input,
-            h('button', {
-              class: 'plan-edit',
-              'aria-label': 'Remove subtask',
-              onclick: () => { state.subtaskNames.splice(index, 1); rerender(); },
-              html: icon('x', 15).outerHTML,
-            }));
-        })),
+        isSubtasks
+          ? h('div', { class: 'form-help', style: { marginTop: '2px' }, text: 'Each subtask can have its own alarm time. Leave the time empty for a plain checklist row.' })
+          : null,
+        h('div', { class: 'stack', style: { gap: '6px', marginTop: '6px' } }, rows),
         h('button', {
           class: 'btn btn-ghost btn-sm',
           text: '+ Add subtask',
           style: { marginTop: '8px' },
-          onclick: () => { state.subtaskNames.push(''); rerender(); },
+          onclick: () => { state.subtasks.push({ name: '', alarmTimeMinutes: null }); rerender(); },
         })));
     }
 
@@ -408,6 +519,26 @@ export function hobbyFormScreen(rawId) {
       toast('Give the hobby a name', 'error');
       return;
     }
+    // v16 §2.1/§5: day-before validation — days 1..7 and a valid time when on.
+    if (Number(state.dayBeforeDays) > 0) {
+      const days = Number(state.dayBeforeDays);
+      if (!(days >= 1 && days <= DAY_BEFORE_MAX_DAYS)) {
+        toast('Days before must be between 1 and 7', 'error');
+        return;
+      }
+      const time = state.dayBeforeTimeMinutes;
+      if (time == null || !(time >= 0 && time < 1440)) {
+        toast('Pick a time for the day-before reminder', 'error');
+        return;
+      }
+    } else {
+      state.dayBeforeDays = 0;
+      state.dayBeforeTimeMinutes = null;
+    }
+    // Keep the legacy parallel arrays in sync with the subtask drafts so an
+    // empty subtask list can never resurrect old names via the fallback.
+    state.subtaskNames = state.subtasks.map((s) => s.name);
+    state.subtaskAlarmTimes = state.subtasks.map((s) => s.alarmTimeMinutes);
     const savedId = saveHobby(hobbyId, state);
     if (savedId == null) {
       toast('Could not save the hobby', 'error');

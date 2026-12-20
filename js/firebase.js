@@ -24,14 +24,17 @@
 
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-app.js';
 import {
-  getAuth, onAuthStateChanged, GoogleAuthProvider, signInWithPopup, signInWithRedirect,
-  getRedirectResult, signOut, setPersistence, browserLocalPersistence,
+  initializeAuth, browserLocalPersistence, indexedDBLocalPersistence, browserPopupRedirectResolver,
+  onAuthStateChanged, GoogleAuthProvider, signInWithPopup, signInWithRedirect,
+  getRedirectResult, signOut,
 } from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-auth.js';
 import {
   getFirestore, doc, onSnapshot, getDoc, getDocs, collection, setDoc, deleteDoc, runTransaction, writeBatch,
 } from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-firestore.js';
 
 import { DEMO, firebaseConfig, SNAPSHOT_SCHEMA } from './config.js';
+import { store } from './store.js';
+import { isAccountChangedError, makeAccountChangedError, publishDecision } from './auth-guard.js';
 import {
   DOMAINS, snapshotBytes,
   BACKUP_DOC_MAX_BYTES, BACKUP_REASONS, backupCollectionName, backupHash,
@@ -68,15 +71,29 @@ let unsubManagement = null;
 const writeOverrides = new Map();
 
 export function initFirebase() {
-  app = initializeApp(firebaseConfig);
-  auth = getAuth(app);
-  firestore = getFirestore(app);
-  setPersistence(auth, browserLocalPersistence).catch(() => {});
+  // Auth is initialised exactly once with a single persistence order (V16 §4):
+  // localStorage first, so the SDK's cross-tab listener watches the same backend
+  // that sign-in/sign-out write (instant, accurate `currentAuthUid()` in every
+  // tab; no per-load IndexedDB↔localStorage migration). IndexedDB is the
+  // fallback when localStorage is unavailable (its ~800 ms poll then syncs
+  // cross-tab). `initializeAuth` must never run twice for the same app: the
+  // sign-in button and the backup tests call `initFirebase()` again only to
+  // reset the backup-probe caches below.
+  if (!app) {
+    app = initializeApp(firebaseConfig);
+    auth = initializeAuth(app, {
+      persistence: [browserLocalPersistence, indexedDBLocalPersistence],
+      popupRedirectResolver: browserPopupRedirectResolver,
+    });
+    firestore = getFirestore(app);
+  }
   backupAccessAvailable = false;
   backupAccessUid = '';
   backupAccessProbe = null;
   return { app, auth, firestore };
 }
+
+export { ACCOUNT_CHANGED_CODE, ACCOUNT_CHANGED_MESSAGE, isAccountChangedError } from './auth-guard.js';
 
 export function friendlyAuthError(err) {
   const code = err?.code || '';
@@ -131,6 +148,45 @@ export async function signOutUser() {
  */
 export function currentAuthUid() {
   return auth?.currentUser?.uid || null;
+}
+
+/**
+ * V16 R4: the account a *direct* read/write may target from this tab. The live
+ * auth uid is usable only while the loaded data (`store.dataUid`) and the cached
+ * user (`store.user`) belong to it; demo mode has no auth and uses `'demo'`.
+ * Returns null when signed out, switched or frozen — callers must refuse (show
+ * the `account-changed` message) instead of writing under a stale uid.
+ */
+export function activeWriteUid() {
+  // Demo mode has no auth: direct attachment helpers use the in-memory 'demo'
+  // map. (A `?demo=1` page is never live; the extra mode check keeps the Node/
+  // browser fakes that simulate live state on a demo page working.)
+  if (DEMO && store.mode !== 'live') return 'demo';
+  const authUid = currentAuthUid();
+  const decision = publishDecision({
+    mode: store.mode,
+    dataUid: store.dataUid || null,
+    storeUid: store.user?.uid || null,
+    authUid,
+  });
+  return decision.allowed ? authUid : null;
+}
+
+/** True when `uid` is the account this tab may currently act as. */
+export function canWriteAs(uid) {
+  return Boolean(uid) && activeWriteUid() === uid;
+}
+
+/**
+ * V16 R4 last line of defence: every mutating Firestore helper calls this
+ * before touching the network. Throws `account-changed` when the tab is no
+ * longer authenticated as `uid` (signed out or switched in another tab), so a
+ * stale tab can never persist the previous account's data.
+ */
+export function assertActiveUid(uid) {
+  const current = currentAuthUid();
+  if (!current || !uid || current !== uid) throw makeAccountChangedError();
+  return uid;
 }
 
 export function watch({ onUser, onHobbySnapshot, onManagementSnapshot, onError }) {
@@ -330,6 +386,12 @@ async function cleanupBackupDocs(uid, domain, prunedIds) {
   if (!Array.isArray(prunedIds) || prunedIds.length === 0) return;
   try {
     for (let i = 0; i < prunedIds.length; i += CLEANUP_BATCH_SIZE) {
+      // Account changed while the commit was in flight: leave the old account's
+      // pruned documents for its next write rather than deleting under a new auth.
+      if (currentAuthUid() !== uid) {
+        console.warn(`Backup cleanup for ${domain} skipped: account changed in another tab.`);
+        return;
+      }
       const batch = writeBatch(firestore);
       for (const id of prunedIds.slice(i, i + CLEANUP_BATCH_SIZE)) {
         batch.delete(backupDocRef(uid, domain, id));
@@ -357,6 +419,7 @@ function fatalToError(fatal) {
  */
 async function runMergeWriteTransaction(uid, docName, domain, base, local, { override, backupsEnabled }) {
   return runTransaction(firestore, async (tx) => {
+    assertActiveUid(uid);
     const mainRef = mainDocRef(uid, docName);
     const mainSnap = await tx.get(mainRef);
     let metaRef = null;
@@ -381,6 +444,10 @@ async function runMergeWriteTransaction(uid, docName, domain, base, local, { ove
       backupsEnabled,
     });
     if (plan.fatal) throw fatalToError(plan.fatal);
+    // Final auth check right before buffering the writes: an account change
+    // during the reads/merge must abort the transaction, never commit under the
+    // previous account's token.
+    assertActiveUid(uid);
     // The backup + manifest are committed atomically with the live write. A
     // guard block deliberately writes them and skips the live document.
     if (plan.backupDoc && metaRef) {
@@ -419,6 +486,7 @@ async function resolveBackupsEnabled(uid) {
  * sync keeps working until the rules are published.
  */
 async function mergeWriteDomain(uid, docName, domain, base, local) {
+  assertActiveUid(uid);
   const override = takeWriteOverride(domain);
   const backupsEnabled = await resolveBackupsEnabled(uid);
   let outcome;
@@ -445,11 +513,13 @@ async function mergeWriteDomain(uid, docName, domain, base, local) {
 
 /** Hobbies domain → sync/main. */
 export function mergeWriteHobbies(uid, base, local) {
+  assertActiveUid(uid);
   return mergeWriteDomain(uid, 'main', DOMAINS.HOBBY, base, local);
 }
 
 /** Projects/notes domain → sync/management. */
 export function mergeWriteManagement(uid, base, local) {
+  assertActiveUid(uid);
   return mergeWriteDomain(uid, 'management', DOMAINS.MANAGEMENT, base, local);
 }
 
@@ -486,8 +556,10 @@ export function getBackup(uid, domain, versionId) {
  * Surfaces the friendly "rules missing" error when backup access is denied.
  */
 export function backupNow(uid, domain, reason = BACKUP_REASONS.MANUAL) {
+  assertActiveUid(uid);
   return withBackupRulesError(async () => {
     const outcome = await runTransaction(firestore, async (tx) => {
+      assertActiveUid(uid);
       const mainRef = mainDocRef(uid, docNameForDomain(domain));
       const metaRef = backupMetaRef(uid);
       const mainSnap = await tx.get(mainRef);
@@ -514,6 +586,7 @@ export function backupNow(uid, domain, reason = BACKUP_REASONS.MANUAL) {
       }
       const backupBytes = snapshotBytes(plan.doc);
       if (backupBytes > BACKUP_DOC_MAX_BYTES) throw makeBackupTooLargeError(backupBytes);
+      assertActiveUid(uid);
       tx.set(backupDocRef(uid, domain, plan.entry.id), plan.doc);
       tx.set(metaRef, withDomainManifest(manifest, domain, plan.manifest));
       return { skipped: false, identical: false, entry: plan.entry, prunedIds: plan.prunedIds, manifest: plan.manifest };
@@ -532,6 +605,7 @@ export function backupNow(uid, domain, reason = BACKUP_REASONS.MANUAL) {
  * Surfaces the friendly "rules missing" error when backup access is denied.
  */
 export function restoreBackup(uid, domain, versionId) {
+  assertActiveUid(uid);
   return withBackupRulesError(async () => {
     const backupSnap = await getDoc(backupDocRef(uid, domain, versionId));
     if (!backupSnap.exists()) {
@@ -542,6 +616,7 @@ export function restoreBackup(uid, domain, versionId) {
     if (problem) throw new Error(problem);
 
     const outcome = await runTransaction(firestore, async (tx) => {
+      assertActiveUid(uid);
       const mainRef = mainDocRef(uid, docNameForDomain(domain));
       const metaRef = backupMetaRef(uid);
       const mainSnap = await tx.get(mainRef);
@@ -573,6 +648,7 @@ export function restoreBackup(uid, domain, versionId) {
         if (plan.create) {
           const backupBytes = snapshotBytes(plan.doc);
           if (backupBytes > BACKUP_DOC_MAX_BYTES) throw makeBackupTooLargeError(backupBytes);
+          assertActiveUid(uid);
           tx.set(backupDocRef(uid, domain, plan.entry.id), plan.doc);
           tx.set(metaRef, withDomainManifest(manifest, domain, plan.manifest));
           prunedIds = plan.prunedIds;
@@ -580,6 +656,7 @@ export function restoreBackup(uid, domain, versionId) {
         }
       }
 
+      assertActiveUid(uid);
       tx.set(mainRef, restored);
       return { snapshot: restored, preRestore, prunedIds, backupId: versionId };
     });
@@ -597,13 +674,16 @@ export function restoreBackup(uid, domain, versionId) {
  * the same "rules not deployed" message as the rest of the backup panel.
  */
 export function deleteBackups(uid, domain, ids) {
+  assertActiveUid(uid);
   return withBackupRulesError(async () => {
     return runTransaction(firestore, async (tx) => {
+      assertActiveUid(uid);
       const metaRef = backupMetaRef(uid);
       const metaSnap = await tx.get(metaRef);
       const manifest = metaSnap.exists() ? (metaSnap.data() || {}) : {};
       const plan = planBackupDeletion(readDomainManifest(manifest, domain), ids);
       if (plan.changed) {
+        assertActiveUid(uid);
         for (const id of plan.deleteIds) tx.delete(backupDocRef(uid, domain, id));
         tx.set(metaRef, withDomainManifest(manifest, domain, plan.nextManifest));
       }
@@ -632,6 +712,8 @@ function useMemoryAttachments() {
 
 /** Create/replace one attachment document. Returns the stored document. */
 export async function uploadAttachment(uid, payload = {}) {
+  // Demo/unsupported environments use the in-memory Map (no auth, no Firestore).
+  if (!useMemoryAttachments()) assertActiveUid(uid);
   const id = Number(payload.id);
   if (!Number.isFinite(id) || id <= 0) throw new Error('Attachment id is missing');
   const record = {
@@ -688,6 +770,7 @@ export async function listAttachmentDocs(uid) {
 
 /** Delete one attachment document (idempotent; missing docs are fine). */
 export async function deleteAttachment(uid, id) {
+  if (!useMemoryAttachments()) assertActiveUid(uid);
   const attachmentId = Number(id);
   if (!Number.isFinite(attachmentId) || attachmentId <= 0) return false;
   if (useMemoryAttachments()) {
@@ -700,15 +783,19 @@ export async function deleteAttachment(uid, id) {
 
 /**
  * Best-effort deletion of several attachment documents (ticket/project delete).
- * Failures are logged and never block the local deletion.
+ * Transient failures are logged and never block the local deletion; an
+ * `account-changed` error is rethrown so the caller can tell the user the
+ * files were left on the previous account.
  */
 export async function deleteAttachmentDocs(uid, attachments) {
+  if (!useMemoryAttachments()) assertActiveUid(uid);
   const results = [];
   for (const attachment of Array.isArray(attachments) ? attachments : []) {
     try {
       await deleteAttachment(uid, attachment?.id ?? attachment);
       results.push(true);
     } catch (err) {
+      if (isAccountChangedError(err)) throw err;
       console.warn(`Could not delete attachment ${attachment?.id}: ${err?.message || err}`);
       results.push(false);
     }

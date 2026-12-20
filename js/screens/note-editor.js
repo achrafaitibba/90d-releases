@@ -8,7 +8,9 @@ import {
   setNotePinned, store, toggleNoteRow, updateNote, updateNoteRow,
 } from '../store.js';
 import { openMoveNoteDialog, openNoteRowEditor } from '../project-dialogs.js';
-import { deleteAttachmentDocs } from '../firebase.js';
+import {
+  activeWriteUid, deleteAttachmentDocs, ACCOUNT_CHANGED_MESSAGE, isAccountChangedError,
+} from '../firebase.js';
 import { inlineTicketAttachments } from '../ticket-attachment-view.js';
 import { goBack, navigate } from '../router.js';
 
@@ -126,7 +128,20 @@ function row(rowData) {
                   ? store.db.tickets.find((t) => t.id === rowData.ticketId)
                   : null;
                 deleteNoteRow(rowData.id);
-                if (linked) deleteAttachmentDocs(store.user?.uid, linked.attachments || []).catch(() => {});
+                // V16 R4: clean up the linked ticket's attachment docs only for
+                // the account that still owns the loaded data; surface a clear
+                // toast instead of writing/reading under a stale uid.
+                if (linked) {
+                  const gone = linked.attachments || [];
+                  const uid = activeWriteUid();
+                  if (!uid) {
+                    if (gone.length) toast(ACCOUNT_CHANGED_MESSAGE, 'error');
+                  } else {
+                    deleteAttachmentDocs(uid, gone).catch((err) => {
+                      if (isAccountChangedError(err)) toast(ACCOUNT_CHANGED_MESSAGE, 'error');
+                    });
+                  }
+                }
               },
             },
           ],

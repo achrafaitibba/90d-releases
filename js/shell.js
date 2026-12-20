@@ -7,6 +7,7 @@ import { navigate } from './router.js';
 import { store } from './store.js';
 import { DOMAINS } from './snapshot.js';
 import { relativeTime } from './dates.js';
+import { ACCOUNT_CHANGED_MESSAGE, AUTH_NOTICE_TEXT } from './auth-guard.js';
 
 const NAV = [
   { route: '/today', label: 'Today', icon: 'home' },
@@ -237,6 +238,26 @@ function appBanner() {
       h('span', { text: '★' }),
       h('span', { class: 'grow', text: 'Demo data — sign in with Google to see your real synced data.' }),
       h('a', { class: 'btn btn-outline btn-sm', href: window.location.pathname, text: 'Sign in' }));
+  }
+  // V16 R6: pending cross-tab auth conflict (edits frozen; the SDK should
+  // reconcile within moments, otherwise the bounded fallback reloads).
+  if (store.mode === 'live' && store.sessionConflict) {
+    return h('div', { class: 'banner error auth-conflict', role: 'status' },
+      h('span', { text: '🔄' }),
+      h('span', { class: 'grow', text: ACCOUNT_CHANGED_MESSAGE }),
+      h('button', { class: 'btn btn-outline btn-sm', text: 'Reload', onclick: () => window.location.reload() }));
+  }
+  // V16 R3: one-shot notice after another tab signed in as a different account.
+  const notice = store.authNotice;
+  if (store.mode === 'live' && notice?.kind === 'changedAccount') {
+    return h('div', { class: 'banner info auth-notice', role: 'status' },
+      h('span', { text: '👤' }),
+      h('span', { class: 'grow', text: AUTH_NOTICE_TEXT.changedAccount(notice.name || notice.uid || '') }),
+      h('button', {
+        class: 'btn btn-ghost btn-sm',
+        text: 'Dismiss',
+        onclick: () => { store.authNotice = null; store.emit(); },
+      }));
   }
   const anyDirty = store.domains.hobbies.dirty || store.domains.management.dirty;
   if (store.mode === 'live' && store.domains.hobbies.remoteState === 'empty' && store.domains.management.remoteState === 'empty') {

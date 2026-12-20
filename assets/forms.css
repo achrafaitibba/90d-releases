@@ -212,3 +212,30 @@
 }
 .dual-date-btn:hover { border-color: var(--primary); }
 .dual-date-btn:focus-visible { outline: none; border-color: var(--primary); }
+
+/* v16 §2.3/§5: reminder day-before controls (hobby form + custom-task editor). */
+.day-before-card { display: flex; flex-direction: column; gap: 6px; }
+.day-before-card .form-row { padding: 6px 0; }
+.day-before-controls {
+  display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end;
+  margin-top: 4px;
+}
+.day-before-controls[hidden] { display: none; }
+.day-before-field { display: flex; flex-direction: column; gap: 4px; flex: 1 1 130px; min-width: 0; }
+.day-before-field .form-help { font-size: 11.5px; }
+.day-before-days, .day-before-time { width: 100%; min-height: 42px; }
+.day-before-block { display: flex; flex-direction: column; gap: 4px; margin: 10px 0; }
+.day-before-block .checkbox-row { padding: 4px 0; }
+.dialog .day-before-controls .field { margin: 0; flex: 1 1 120px; }
+
+/* v16 §3.1: subtask editor rows with an optional per-subtask alarm time. */
+.subtask-edit-row { display: flex; align-items: center; gap: 8px; }
+.subtask-edit-row .form-input { flex: 1 1 0; min-width: 0; }
+.subtask-edit-row .form-input.subtask-alarm-input { flex: 0 0 118px; width: 118px; }
+.subtask-edit-row .plan-edit { flex: 0 0 auto; }
+@media (max-width: 420px) {
+  /* Mobile time inputs render "HH:MM AM" + a clock icon; keep enough width so
+     the value is never clipped, shrinking the name input instead. */
+  .subtask-edit-row .form-input.subtask-alarm-input { flex-basis: 132px; width: 132px; }
+  .subtask-edit-row { gap: 6px; }
+}

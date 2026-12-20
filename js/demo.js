@@ -25,6 +25,8 @@ function buildDemoSnapshot() {
       days: 'MONDAY,TUESDAY,WEDNESDAY,THURSDAY,FRIDAY',
       specificDates: '', specificDatesRepeat: 'OFF',
       reminderMinutes: 450, endTimeMinutes: 495, preReminderMinutes: 10,
+      // v16 §2.1: day-before reminder (20:00 the evening before each occurrence).
+      dayBeforeDays: 1, dayBeforeTimeMinutes: 1200,
       sortOrder: 0, createdAt: dt(80).valueOf(), startDate: start,
       allowMultipleSessions: false, alsoOccasional: false,
       showCalendarStreak: true, showChallengeStreak: true, showCounter: true,
@@ -44,7 +46,11 @@ function buildDemoSnapshot() {
       measurements: [{ unit: 'MINUTES', customUnit: '', target: -1 }],
       days: 'MONDAY,TUESDAY,WEDNESDAY,THURSDAY,FRIDAY,SATURDAY,SUNDAY',
       specificDates: '', specificDatesRepeat: 'OFF',
-      reminderMinutes: 300, endTimeMinutes: -1, preReminderMinutes: 5,
+      // v16 §3.1: per-subtask alarms replace the hobby-level single reminder.
+      reminderMinutes: -1, endTimeMinutes: -1, preReminderMinutes: 5,
+      // v16 §2.1: daily hobby, so a day-before row shows every day (target's
+      // first timed subtask = Fajr 05:00); Workout above is Mon–Fri only.
+      dayBeforeDays: 1, dayBeforeTimeMinutes: 1200,
       sortOrder: 2, createdAt: dt(80).valueOf(), startDate: start,
       allowMultipleSessions: false, alsoOccasional: false,
       showCalendarStreak: false, showChallengeStreak: true, showCounter: true,
@@ -83,11 +89,14 @@ function buildDemoSnapshot() {
   ];
 
   const subtasks = [
-    { id: 100, hobbyId: 3, name: 'Fajr', position: 0 },
-    { id: 101, hobbyId: 3, name: 'Dhuhr', position: 1 },
-    { id: 102, hobbyId: 3, name: 'Asr', position: 2 },
-    { id: 103, hobbyId: 3, name: 'Maghrib', position: 3 },
-    { id: 104, hobbyId: 3, name: 'Isha', position: 4 },
+    // v16 §3.1: Prayer's alarms are per-subtask (Fajr 05:00 … Isha 20:00);
+    // Tahajjud (105) is deliberately untimed to exercise a mixed checklist row.
+    { id: 100, hobbyId: 3, name: 'Fajr', position: 0, alarmTimeMinutes: 300 },
+    { id: 101, hobbyId: 3, name: 'Dhuhr', position: 1, alarmTimeMinutes: 780 },
+    { id: 102, hobbyId: 3, name: 'Asr', position: 2, alarmTimeMinutes: 990 },
+    { id: 103, hobbyId: 3, name: 'Maghrib', position: 3, alarmTimeMinutes: 1110 },
+    { id: 104, hobbyId: 3, name: 'Isha', position: 4, alarmTimeMinutes: 1200 },
+    { id: 105, hobbyId: 3, name: 'Tahajjud', position: 5 },
     { id: 200, hobbyId: 5, name: 'The Lean Startup', position: 0 },
     { id: 201, hobbyId: 5, name: 'Zero to One', position: 1 },
     { id: 202, hobbyId: 5, name: 'Deep Work', position: 2 },
@@ -158,9 +167,18 @@ function buildDemoSnapshot() {
   const todos = [
     { id: 300, date: today, title: 'Call the bank', hobbyId: -1, timeMinutes: 600, endTimeMinutes: -1, preReminderMinutes: 10, done: false, comment: 'Ask about the new card and the transfer fee.', canceled: false, cancelComment: '' },
     { id: 301, date: today, title: 'Pick up groceries', hobbyId: -1, timeMinutes: 1080, endTimeMinutes: -1, preReminderMinutes: 10, done: true, comment: '', canceled: false, cancelComment: '' },
-    { id: 302, date: addDays(today, 1), title: 'Dentist', hobbyId: -1, timeMinutes: 540, endTimeMinutes: 600, preReminderMinutes: 30, done: false, comment: '', canceled: false, cancelComment: '' },
+    // v16 §2.1: Dentist is tomorrow with a day-before reminder at 20:00 today,
+    // so today's Alarms list always has a `todo_day_before` row.
+    { id: 302, date: addDays(today, 1), title: 'Dentist', hobbyId: -1, timeMinutes: 540, endTimeMinutes: 600, preReminderMinutes: 30, done: false, comment: '', canceled: false, cancelComment: '', dayBeforeDays: 1, dayBeforeTimeMinutes: 1200 },
     // v13: a canceled custom task (with comment) demos the Canceled badge + Undo.
     { id: 303, date: today, title: 'Renew gym membership', hobbyId: -1, timeMinutes: 1020, endTimeMinutes: -1, preReminderMinutes: 10, done: false, comment: 'Need the new bank card first.', canceled: true, cancelComment: 'Canceled — the card arrives next week.' },
+    // v16 §1.3: a second canceled custom task on today with the canonical v16
+    // comment, so the calendar day summary / edit day / Today all demo
+    // "Canceled · comment" rows next to active items.
+    { id: 304, date: today, title: 'Pick up the dry cleaning', hobbyId: -1, timeMinutes: 900, endTimeMinutes: -1, preReminderMinutes: 10, done: false, comment: 'After work.', canceled: true, cancelComment: 'Rescheduled to Friday', dayBeforeDays: 0, dayBeforeTimeMinutes: -1 },
+    // v16 §2.1: active custom task on today with a day-before reminder
+    // configured (its own day-before fires the day before today).
+    { id: 305, date: today, title: 'Book the dentist follow-up', hobbyId: -1, timeMinutes: 1020, endTimeMinutes: -1, preReminderMinutes: 10, done: false, comment: '', canceled: false, cancelComment: '', dayBeforeDays: 1, dayBeforeTimeMinutes: 1200 },
   ];
 
   // v13: per-day cancellations (keyed hobbyId|date). Walking is canceled today

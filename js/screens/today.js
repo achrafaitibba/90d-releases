@@ -5,8 +5,9 @@ import { icon } from '../icons.js';
 import { fullDateLabel, todayKey, addDays, minutesToLabel } from '../dates.js';
 import { hijriShortLabel } from '../hijri.js';
 import {
-  TYPES, RATING_LABELS, achievementStats, computeSummary, customTodosFor, doneSubtaskIds, effectiveTimes,
-  isDone, isHobbyCanceled, isTodoCanceled, reviewFor, scheduledOn, showsOn, subtasksOf, todosFor,
+  TYPES, RATING_LABELS, achievementStats, alarmsOn, cancellationFor, computeSummary, customTodosFor,
+  doneSubtaskIds, effectiveTimes, isDone, isHobbyCanceled, isTodoCanceled, reviewFor, scheduledOn,
+  showsOn, subtasksOf, todosFor,
 } from '../logic.js';
 import {
   checkButton, challengeHeading, emptyHint, groupLabel, header, hobbyCard, openCancelTodoDialog,
@@ -25,40 +26,37 @@ let occasionalOpen = false;
 let leftOnly = false;
 const DEFAULT_QUOTE = 'Small steps, every day.';
 
-function alarmRows(db, key) {
-  const rows = [];
-  for (const hobby of db.hobbies) {
-    if (hobby.type === TYPES.OCCASIONAL) continue;
-    if (!scheduledOn(hobby, key)) continue;
-    const times = effectiveTimes(db, hobby, key);
-    if (times.start == null) continue;
-    rows.push({
-      icon: hobby.icon || '🎯',
-      name: hobby.name,
-      time: `${minutesToLabel(times.start)}${times.end != null ? ` – ${minutesToLabel(times.end)}` : ''}`,
-      detail: times.pre > 0 ? `pre-alert ${times.pre} min before` : 'at start',
-    });
-  }
-  for (const todo of todosFor(db, key)) {
-    if (todo.timeMinutes == null) continue;
-    rows.push({ icon: '📋', name: todo.title, time: minutesToLabel(todo.timeMinutes), detail: 'task' });
-  }
-  rows.sort((a, b) => (a.time < b.time ? -1 : 1));
-  return rows;
-}
-
 function openAlarmsDialog(db, key) {
-  const rows = alarmRows(db, key);
+  // v16 §3.4: rows come from the pure `alarmsOn` helper — per-subtask alarm
+  // rows (no legacy single Prayer row when subtasks are timed), hobby start
+  // rows, timed custom tasks, and day-before rows firing on this date; canceled
+  // occurrences and canceled/done tasks are already excluded. Sorted by time.
+  const rows = alarmsOn(db, key);
   dialog({
     title: 'Alarms today',
-    body: rows.length
-      ? h('div', { class: 'stack', style: { gap: '10px', textAlign: 'left' } }, rows.map((r) => h('div', { class: 'row', style: { gap: '10px' } },
-        h('span', { style: { fontSize: '18px' }, text: r.icon }),
-        h('div', { class: 'grow' },
-          h('div', { style: { fontWeight: '600', fontSize: '13.5px' }, text: r.name }),
-          h('div', { class: 'small muted', text: r.detail })),
-        h('span', { class: 'badge badge-primary', text: r.time }))))
-      : h('div', { class: 'empty', text: 'No alarms scheduled today.' }),
+    body: h('div', null,
+      // The hint lives above the list so it is always visible (the row list can
+      // scroll when a day has many alarms).
+      h('div', { class: 'alarm-hint small muted', text: 'Alarms ring and can be muted for the day on the Android app.' }),
+      rows.length
+        ? h('div', { class: 'alarm-list' }, rows.map((row) => {
+          // Subtask titles are "<icon> <hobby> · <subtask>" and the icon is also
+          // rendered in its own column, so strip the duplicate prefix here.
+          const title = row.kind === 'subtask' && row.icon && row.title.startsWith(`${row.icon} `)
+            ? row.title.slice(row.icon.length + 1)
+            : row.title;
+          return h('div', {
+            class: 'alarm-row',
+            'data-alarm-kind': row.kind,
+            'data-alarm-id': String(row.id),
+          },
+          h('span', { class: 'alarm-icon', text: row.icon || '⏰' }),
+          h('div', { class: 'alarm-main' },
+            h('div', { class: 'alarm-title', text: title }),
+            row.detail ? h('div', { class: 'alarm-detail small muted', text: row.detail }) : null),
+          h('span', { class: 'badge badge-primary alarm-time', text: minutesToLabel(row.timeMinutes) }));
+        }))
+        : h('div', { class: 'empty', text: 'No alarms scheduled today.' })),
     actions: [{ label: 'Done', kind: 'primary' }],
   });
 }
@@ -76,6 +74,8 @@ function toggleQuick(db, hobby, key) {
 }
 
 function timePrefix(db, hobby, key) {
+  // v16 §3.1: SUBTASKS uses per-subtask alarms — never show one hobby time.
+  if (hobby.type === TYPES.SUBTASKS) return '';
   const times = effectiveTimes(db, hobby, key);
   if (times.start == null) return '';
   return `${minutesToLabel(times.start)}${times.end != null ? ` – ${minutesToLabel(times.end)}` : ''} · `;
@@ -83,19 +83,34 @@ function timePrefix(db, hobby, key) {
 
 function planRow(db, hobby, key) {
   const done = isDone(db, hobby, key);
+  const canceled = isHobbyCanceled(db, hobby, key);
+  const cancelComment = canceled ? String(cancellationFor(db, hobby.id, key)?.comment || '').trim() : '';
   const subs = subtasksOf(db, hobby.id);
   const isSub = hobby.type === TYPES.SUBTASKS && subs.length > 0;
   const isCommon = hobby.type === TYPES.COMMON_TASKS;
   const doneSet = doneSubtaskIds(db, hobby.id, key);
   const chosen = [...(db.selections.get(`${hobby.id}|${key}`) || [])];
-  const canEditTime = hobby.type !== TYPES.OCCASIONAL;
-  return h('div', { class: 'plan-row' },
+  const titleText = `${timePrefix(db, hobby, key)}${hobby.name}${isSub ? ` · ${doneSet.size}/${subs.length}` : ''}`;
+  // v16 §1.3: canceled rows stay in the plan (badge + comment) but are
+  // display-only: no toggle, no per-day time pencil.
+  if (canceled) {
+    return h('div', { class: 'plan-row canceled', 'data-hobby-id': String(hobby.id) },
+      h('span', { style: { fontSize: '16px', width: '20px', textAlign: 'center' }, text: hobby.icon || '•' }),
+      h('div', { class: 'plan-text canceled-text' },
+        h('span', { class: 'plan-canceled-line' },
+          h('span', { class: 'plan-title-text', text: titleText }),
+          h('span', { class: 'badge badge-danger canceled-badge', text: 'Canceled' })),
+        cancelComment ? h('div', { class: 'canceled-comment', text: `“${cancelComment}”` }) : null));
+  }
+  // v16 §3.1: SUBTASKS hobbies have per-subtask alarms; no per-day override.
+  const canEditTime = hobby.type !== TYPES.OCCASIONAL && hobby.type !== TYPES.SUBTASKS;
+  return h('div', { class: 'plan-row', 'data-hobby-id': String(hobby.id) },
     h('span', { style: { fontSize: '16px', width: '20px', textAlign: 'center' }, text: hobby.icon || '•' }),
     h('button', {
       class: `plan-text ${done ? 'done' : ''}`,
       style: { textAlign: 'left', padding: 0 },
       onclick: () => navigate(`/hobby/${hobby.id}`),
-      text: `${timePrefix(db, hobby, key)}${hobby.name}${isSub ? ` · ${doneSet.size}/${subs.length}` : ''}`,
+      text: titleText,
     }),
     isSub
       ? h('span', { class: `badge ${doneSet.size === subs.length ? 'badge-primary' : 'badge-neutral'}`, text: `${doneSet.size}/${subs.length}` })
@@ -123,13 +138,26 @@ function planRow(db, hobby, key) {
 }
 
 function taskPlanRow(db, todo, key) {
-  return h('div', { class: 'plan-row' },
+  const titleText = `${todo.timeMinutes != null ? `${minutesToLabel(todo.timeMinutes)} · ` : ''}${todo.title}`;
+  // v16 §1.3: canceled custom tasks in the plan are display-only (badge +
+  // comment, no checkbox/edit).
+  if (isTodoCanceled(todo)) {
+    const cancelComment = String(todo.cancelComment || '').trim();
+    return h('div', { class: 'plan-row canceled task-plan-row', 'data-todo-id': String(todo.id) },
+      h('span', { style: { width: '20px', textAlign: 'center', fontSize: '15px' }, text: '📋' }),
+      h('div', { class: 'plan-text canceled-text' },
+        h('span', { class: 'plan-canceled-line' },
+          h('span', { class: 'plan-title-text', text: titleText }),
+          h('span', { class: 'badge badge-danger canceled-badge', text: 'Canceled' })),
+        cancelComment ? h('div', { class: 'canceled-comment', text: `“${cancelComment}”` }) : null));
+  }
+  return h('div', { class: 'plan-row task-plan-row', 'data-todo-id': String(todo.id) },
     h('span', { style: { width: '20px', textAlign: 'center', fontSize: '15px' }, text: '📋' }),
     h('button', {
       class: `plan-text ${todo.done ? 'done' : ''}`,
       style: { textAlign: 'left', padding: 0 },
       onclick: () => openTaskEditor({ date: key, todo }),
-      text: `${todo.timeMinutes != null ? `${minutesToLabel(todo.timeMinutes)} · ` : ''}${todo.title}`,
+      text: titleText,
     }),
     checkButton({ checked: todo.done, onToggle: () => toggleTodo(todo.id, !todo.done) }),
     h('button', {

@@ -8,7 +8,9 @@ import { datetimeLabel, fromDatetimeLocalValue, toDatetimeLocalValue } from './d
 import { labelChip, priorityBadge } from './components.js';
 import { copyText } from './clipboard.js';
 import { ticketAttachmentsEditor } from './attachment-editor.js';
-import { deleteAttachmentDocs } from './firebase.js';
+import {
+  activeWriteUid, deleteAttachmentDocs, ACCOUNT_CHANGED_MESSAGE, isAccountChangedError,
+} from './firebase.js';
 import { ticketAsText, ticketUrl } from './ticket-text.js';
 import {
   LABEL_COLORS, cloneTicketToProject, createLabel, createProject, createTicket,
@@ -24,6 +26,25 @@ const PRIORITY_OPTIONS = [[0, 'None'], [1, 'P1'], [2, 'P2'], [3, 'P3']];
 
 function field(label, control, help) {
   return h('div', { class: 'field' }, h('label', { text: label }), control, help ? h('div', { class: 'help small muted', text: help }) : null);
+}
+
+/**
+ * V16 R4: best-effort attachment-doc cleanup after a local project/ticket
+ * delete. Only targets the account that still owns the loaded data; an
+ * account change surfaces the clear `account-changed` toast instead of
+ * silently deleting (or failing to delete) under a stale uid.
+ */
+function cleanupAttachmentDocs(attachments) {
+  const list = Array.isArray(attachments) ? attachments : [];
+  if (!list.length) return;
+  const uid = activeWriteUid();
+  if (!uid) {
+    toast(ACCOUNT_CHANGED_MESSAGE, 'error');
+    return;
+  }
+  deleteAttachmentDocs(uid, list).catch((err) => {
+    if (isAccountChangedError(err)) toast(ACCOUNT_CHANGED_MESSAGE, 'error');
+  });
 }
 
 function textInput(value = '', placeholder = '', type = 'text') {
@@ -484,7 +505,7 @@ export function openProjectEditor({ project = null, onSaved } = {}) {
                       .filter((t) => t.projectId === project.id)
                       .flatMap((t) => t.attachments || []);
                     deleteProject(project.id);
-                    deleteAttachmentDocs(store.user?.uid, gone).catch(() => {});
+                    cleanupAttachmentDocs(gone);
                     navigate('/projects');
                   },
                 },
@@ -583,14 +604,19 @@ export function openTicketEditor({ ticket = null, projectId, defaultStatusId = n
       // written to the ticket and this save's uploads are cleaned up).
       metadata = await attachments.prepareSave(ticketId);
     } catch (err) {
-      toast(`Could not upload the attachments: ${err?.message || err}`, 'error');
+      // V16: an account switch mid-save is not an upload failure — say so.
+      toast(isAccountChangedError(err)
+        ? ACCOUNT_CHANGED_MESSAGE
+        : `Could not upload the attachments: ${err?.message || err}`, 'error');
       return false;
     }
     payload.attachments = metadata;
     if (isEdit) updateTicket(ticket.id, payload);
     else createTicket(project.id, { ...payload, id: ticketId });
     // Then delete the documents of removed attachments (best effort).
-    attachments.afterSave().catch(() => {});
+    attachments.afterSave().catch((err) => {
+      if (isAccountChangedError(err)) toast(ACCOUNT_CHANGED_MESSAGE, 'error');
+    });
     toast(isEdit ? 'Ticket updated' : 'Ticket added');
     if (onSaved) onSaved();
     return true;
@@ -635,7 +661,7 @@ export function openTicketEditor({ ticket = null, projectId, defaultStatusId = n
                 onClick: () => {
                   const gone = ticket.attachments || [];
                   deleteTicket(ticket.id);
-                  deleteAttachmentDocs(store.user?.uid, gone).catch(() => {});
+                  cleanupAttachmentDocs(gone);
                   toast('Ticket deleted');
                   if (onSaved) onSaved();
                 },

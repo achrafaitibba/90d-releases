@@ -8,14 +8,15 @@
 
 import { h, toast } from './dom.js';
 import { openImageLightbox } from './image-lightbox.js';
-import { store } from './store.js';
-import { fetchAttachment } from './firebase.js';
+import { activeWriteUid, fetchAttachment, ACCOUNT_CHANGED_MESSAGE } from './firebase.js';
 import {
   attachmentDataUrl, formatAttachmentSize, parseAttachments,
 } from './attachments.js';
 
+// V16 R4: read the attachment documents of the account whose data is loaded,
+// only while it is still the live auth account (demo mode: 'demo').
 function authorUid() {
-  return store.user?.uid || 'demo';
+  return activeWriteUid();
 }
 
 function downloadDoc(doc, fallbackName) {
@@ -31,8 +32,14 @@ function downloadDoc(doc, fallbackName) {
 }
 
 async function loadDoc(meta) {
+  const uid = authorUid();
+  if (!uid) {
+    // The tab no longer owns the loaded account: never read under a stale uid.
+    toast(ACCOUNT_CHANGED_MESSAGE, 'error');
+    return null;
+  }
   try {
-    return await fetchAttachment(authorUid(), meta.id);
+    return await fetchAttachment(uid, meta.id);
   } catch (err) {
     toast(`Could not load “${meta.name}”: ${err?.message || err}`, 'error');
     return null;

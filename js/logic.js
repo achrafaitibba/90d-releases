@@ -212,15 +212,19 @@ export function customTodosFor(db, key) {
 }
 
 /**
- * A day where every scheduled hobby occurrence and every custom task is
- * canceled counts as a skipped/rest day for the global challenge streak: it
- * neither increments the streak nor breaks it.
+ * A day where every expected item is canceled counts as a skipped/rest day for
+ * the global challenge streak: it neither increments the streak nor breaks it.
+ *
+ * v16 §1.2 canonical rule (Android `fullyCanceledDates` parity): expected items
+ * = non-occasional hobbies with `requiredOn(hobby, key)` (includes
+ * `alsoOccasional` common tasks; pre-start hobbies excluded) + that day's
+ * custom todos (`customTodosFor`, canceled ones included). True iff at least one
+ * expected item exists and every one of them is canceled.
  */
 export function isDayCanceled(db, key) {
   let sawItem = false;
   for (const hobby of db.hobbies) {
-    if (hobby.type === TYPES.OCCASIONAL) continue;
-    if (!scheduledOn(hobby, key)) continue;
+    if (hobby.type === TYPES.OCCASIONAL || !requiredOn(hobby, key)) continue;
     sawItem = true;
     if (!isHobbyCanceled(db, hobby, key)) return false;
   }
@@ -587,18 +591,26 @@ function hobbyFloor(db, hobby, fallbackKey) {
 
 export function hobbyStats(db, hobby) {
   const today = todayKey();
+  // v16 §1.2 #4: rest days are not misses. Same eligibility/rollback rule as
+  // `consecutive`: only scheduled occurrences count, today is skipped only when
+  // it is itself an eligible occurrence, and non-eligible days are stepped over
+  // without breaking the streak.
+  const hasSched = hasSchedule(hobby);
+  const isEligible = (d) => (hasSched ? scheduleEligible(hobby, d) : true);
   let cursor = today;
-  if (!isDone(db, hobby, today)) cursor = addDays(today, -1);
+  if (isEligible(today) && !isDone(db, hobby, today)) cursor = addDays(today, -1);
   let dayStreak = 0;
   let guard = 0;
   // v15 §5: the streak never reaches back before the hobby existed (or before
-  // the challenge started).
+  // the challenge started); v16 keeps the earliest-log floor too.
   const streakFloor = hobbyFloor(db, hobby, earliestLogKey(db, hobby.id) || today);
   while (cursor >= streakFloor && guard < 3700) {
-    if (isHobbyCanceled(db, hobby, cursor)) {
-      // skipped day
-    } else if (isDone(db, hobby, cursor)) dayStreak += 1;
-    else break;
+    if (isEligible(cursor)) {
+      if (isHobbyCanceled(db, hobby, cursor)) {
+        // skipped day (canceled occurrence) — neither counted nor breaking
+      } else if (isDone(db, hobby, cursor)) dayStreak += 1;
+      else break;
+    }
     cursor = addDays(cursor, -1);
     guard += 1;
   }
@@ -681,12 +693,38 @@ export function recentLabels(count = 7) {
 
 // -------------------------------------------------------- calendar day detail
 
-export function dayLogLines(db, key) {
+/**
+ * Activity / day-detail lines for a date.
+ *
+ * v16 §1.3: `{ includeCanceled = true }` also emits a display-only row for
+ * every canceled occurrence (in hobby order):
+ *   `{ hobby, canceled: true, cancelComment, done: false, detail: '',
+ *      subDetail: '', comment, sessions: 0 }`
+ * Active rows carry `canceled: false`. The default (`false`) keeps the V13
+ * behavior (canceled occurrences are omitted entirely).
+ */
+export function dayLogLines(db, key, { includeCanceled = false } = {}) {
   const lines = [];
   for (const hobby of db.hobbies) {
     const isOccasional = hobby.type === TYPES.OCCASIONAL;
     if (!isOccasional && !scheduledOn(hobby, key)) continue;
-    if (isHobbyCanceled(db, hobby, key)) continue; // v13: excluded from activity lines
+    // v13: canceled occurrences are excluded from activity lines; v16 §1.3:
+    // optionally emit them as display-only canceled rows instead.
+    if (isHobbyCanceled(db, hobby, key)) {
+      if (includeCanceled) {
+        lines.push({
+          hobby,
+          canceled: true,
+          cancelComment: cancellationFor(db, hobby.id, key)?.comment || '',
+          done: false,
+          detail: '',
+          subDetail: '',
+          comment: commentFor(db, hobby.id, key),
+          sessions: 0,
+        });
+      }
+      continue;
+    }
     const logs = (db.logsByDay.get(`${hobby.id}|${key}`) || []).filter((l) => l.done);
     const subs = subtasksOf(db, hobby.id);
     const doneIds = doneSubtaskIds(db, hobby.id, key);
@@ -697,6 +735,7 @@ export function dayLogLines(db, key) {
       const done = subs.every((s) => doneIds.has(s.id));
       lines.push({
         hobby,
+        canceled: false,
         done,
         detail: '',
         // v14 F: ordered {name, done} list rendered as separate LTR items so
@@ -715,6 +754,7 @@ export function dayLogLines(db, key) {
       const names = chosen.map((id) => (subs.find((s) => s.id === id) || {}).name || '').filter(Boolean);
       lines.push({
         hobby,
+        canceled: false,
         done: chosen.some((id) => doneIds.has(id)),
         detail: names.join(', '),
         subDetail: '',
@@ -739,6 +779,7 @@ export function dayLogLines(db, key) {
     }
     lines.push({
       hobby,
+      canceled: false,
       done,
       detail,
       subDetail: '',
@@ -748,6 +789,219 @@ export function dayLogLines(db, key) {
     });
   }
   return lines;
+}
+
+// ------------------------------------------------- v16 alarms / reminders
+//
+// Web has no notification engine (the phone is the alarm engine), so these are
+// pure, read-only helpers shared by the "Alarms today" dialog and the Node
+// tests. They mirror the Android `alarmsFor` / `DayBefore` / `SubtaskAlarms`
+// rules (docs/FEATURES_V16.md §2.3, §3.4).
+
+const TODO_ICON = '📋';
+
+/** A valid clock minute 0..1439, or null (null/''/out-of-range/boolean). */
+function clockMinute(value) {
+  if (value == null || value === '' || typeof value === 'boolean') return null;
+  const n = Number(value);
+  return Number.isFinite(n) && n >= 0 && n < 1440 ? Math.trunc(n) : null;
+}
+
+/** v16 §2.1: a valid `dayBeforeDays` (1..7) or null when off/invalid. */
+function dayBeforeDaysValue(value) {
+  if (typeof value === 'boolean' || value == null || value === '') return null;
+  const n = Number(value);
+  if (!Number.isFinite(n)) return null;
+  const days = Math.trunc(n);
+  return days >= 1 && days <= 7 ? days : null;
+}
+
+function preAlertDetail(pre) {
+  const p = Math.max(0, Math.trunc(Number(pre) || 0));
+  return p > 0 ? `pre-alert ${p} min before` : 'at start';
+}
+
+/**
+ * v16 §3.1: the timed subtask alarms of a hobby, in `(position, id)` order.
+ * Scope is `SUBTASKS` hobbies only (COMMON_TASKS keeps its single reminder);
+ * rows without a valid `alarmTimeMinutes` are plain checklist rows.
+ * Returns `[{ subtaskId, name, timeMinutes }]`.
+ */
+export function subtaskAlarms(hobby, subtasks) {
+  if (!hobby || hobby.type !== TYPES.SUBTASKS) return [];
+  return (Array.isArray(subtasks) ? [...subtasks] : [])
+    .map((subtask) => ({ subtask, timeMinutes: clockMinute(subtask?.alarmTimeMinutes) }))
+    .filter((entry) => entry.timeMinutes != null)
+    .sort((a, b) => ((Number(a.subtask.position) || 0) - (Number(b.subtask.position) || 0))
+      || ((Number(a.subtask.id) || 0) - (Number(b.subtask.id) || 0)))
+    .map((entry) => ({
+      subtaskId: entry.subtask.id,
+      name: entry.subtask.name || '',
+      timeMinutes: entry.timeMinutes,
+    }));
+}
+
+/**
+ * v16 §3.2 legacy migration plan: a SUBTASKS hobby with a single
+ * `reminderMinutes`, at least one subtask and **no** timed subtask moves that
+ * time to the first subtask by `(position, id)` and clears the hobby-level
+ * reminder/end time. Everything else is unchanged (null).
+ * Returns `{ moveToSubtaskId, timeMinutes, clearHobbyReminder: true }` or null.
+ * Matches Android `SubtaskAlarms.legacyPlan`.
+ */
+export function legacySubtaskAlarmPlan(hobby, subtasks) {
+  if (!hobby || hobby.type !== TYPES.SUBTASKS) return null;
+  const time = clockMinute(hobby.reminderMinutes);
+  if (time == null) return null;
+  const list = Array.isArray(subtasks) ? subtasks : [];
+  if (!list.length) return null;
+  if (list.some((s) => clockMinute(s?.alarmTimeMinutes) != null)) return null;
+  const first = [...list].sort((a, b) => ((Number(a.position) || 0) - (Number(b.position) || 0))
+    || ((Number(a.id) || 0) - (Number(b.id) || 0)))[0];
+  return { moveToSubtaskId: first.id, timeMinutes: time, clearHobbyReminder: true };
+}
+
+/**
+ * v16 §2.1/§3.4 day-before row detail, e.g. `"Day-before · tomorrow 07:30"` /
+ * `"Day-before · in 2 days"` (the target's start time is appended when known).
+ */
+export function dayBeforeDetail(days, targetTimeMinutes = null) {
+  const n = Math.trunc(Number(days));
+  const time = clockMinute(targetTimeMinutes);
+  const at = time != null ? ` ${minutesToLabel(time)}` : '';
+  if (n === 1) return `Day-before · tomorrow${at}`;
+  return `Day-before · in ${n} days${at}`;
+}
+
+/** Target-occurrence start time used in a day-before row's detail. */
+function targetStartMinutes(db, hobby, targetKey) {
+  // SUBTASKS with timed subtasks: the earliest timed subtask stands in for the
+  // target's start time (the hobby-level time/overrides are ignored).
+  if (hobby.type === TYPES.SUBTASKS) {
+    const timed = subtaskAlarms(hobby, subtasksOf(db, hobby.id));
+    if (timed.length) return timed[0].timeMinutes;
+  }
+  return effectiveTimes(db, hobby, targetKey).start;
+}
+
+/**
+ * v16 §2.3/§3.4 pure "Alarms today" list for a date (read-only on web).
+ *
+ * Rows: `{ kind, id, title, icon, timeMinutes, detail }`, sorted by
+ * `(timeMinutes, kind, id)`. Kinds:
+ *  - `hobby`: a hobby occurrence on `key` with a hobby-level reminder time
+ *    (`effectiveTimes(db, hobby, key)` — per-day override wins). SUBTASKS
+ *    hobbies with timed subtasks emit `subtask` rows instead (no hobby row);
+ *    SUBTASKS with no timed subtask keep the legacy single-reminder fallback.
+ *  - `subtask`: one row per timed subtask of a SUBTASKS occurrence
+ *    (title `"<icon> <hobby> · <subtask>"`, detail `"Subtask alarm"`).
+ *  - `todo`: a custom (hobby-less) task on `key`, not done/canceled, with a time.
+ *  - `hobby_day_before`: day-before reminder firing on `key` for a hobby whose
+ *    target `key + dayBeforeDays` is `scheduleEligible` and not canceled.
+ *  - `todo_day_before`: day-before reminder firing on `key` for a custom todo
+ *    whose `date` is `key + dayBeforeDays` (not done/canceled).
+ * Occurrences are `scheduleEligible` days (before-`startDate` and non-scheduled
+ * days excluded; OCCASIONAL only on its specific dates); canceled occurrences
+ * and canceled/done tasks are skipped. Rows are listed regardless of
+ * `alarmEnabled` (device-local; Android shows them as "Reminder only").
+ */
+export function alarmsOn(db, key) {
+  const rows = [];
+  for (const hobby of db.hobbies) {
+    const icon = hobby.icon || '🎯';
+    // --- occurrence rows on `key`
+    if (scheduleEligible(hobby, key) && !isHobbyCanceled(db, hobby, key)) {
+      if (hobby.type === TYPES.SUBTASKS) {
+        const timed = subtaskAlarms(hobby, subtasksOf(db, hobby.id));
+        if (timed.length) {
+          for (const entry of timed) {
+            rows.push({
+              kind: 'subtask',
+              id: entry.subtaskId,
+              title: `${icon} ${hobby.name} · ${entry.name}`,
+              icon,
+              timeMinutes: entry.timeMinutes,
+              detail: 'Subtask alarm',
+            });
+          }
+        } else {
+          const times = effectiveTimes(db, hobby, key);
+          if (times.start != null) {
+            rows.push({
+              kind: 'hobby',
+              id: hobby.id,
+              title: hobby.name,
+              icon,
+              timeMinutes: times.start,
+              detail: preAlertDetail(times.pre),
+            });
+          }
+        }
+      } else {
+        const times = effectiveTimes(db, hobby, key);
+        if (times.start != null) {
+          rows.push({
+            kind: 'hobby',
+            id: hobby.id,
+            title: hobby.name,
+            icon,
+            timeMinutes: times.start,
+            detail: preAlertDetail(times.pre),
+          });
+        }
+      }
+    }
+    // --- day-before row firing on `key` (target = key + days)
+    const days = dayBeforeDaysValue(hobby.dayBeforeDays);
+    const fireAt = clockMinute(hobby.dayBeforeTimeMinutes);
+    if (days != null && fireAt != null) {
+      const target = addDays(key, days);
+      if (scheduleEligible(hobby, target) && !isHobbyCanceled(db, hobby, target)) {
+        rows.push({
+          kind: 'hobby_day_before',
+          id: hobby.id,
+          title: hobby.name,
+          icon,
+          timeMinutes: fireAt,
+          detail: dayBeforeDetail(days, targetStartMinutes(db, hobby, target)),
+        });
+      }
+    }
+  }
+  // --- custom todos on `key` (active + timed)
+  for (const todo of customTodosFor(db, key)) {
+    if (todo.done || todo.canceled) continue;
+    const time = clockMinute(todo.timeMinutes);
+    if (time == null) continue;
+    rows.push({
+      kind: 'todo',
+      id: todo.id,
+      title: todo.title,
+      icon: TODO_ICON,
+      timeMinutes: time,
+      detail: preAlertDetail(todo.preReminderMinutes),
+    });
+  }
+  // --- custom todo day-before rows firing on `key` (todo.date = key + days)
+  for (const todo of db.todos) {
+    if (todo.hobbyId != null || todo.done || todo.canceled || !todo.date) continue;
+    const days = dayBeforeDaysValue(todo.dayBeforeDays);
+    const fireAt = clockMinute(todo.dayBeforeTimeMinutes);
+    if (days == null || fireAt == null) continue;
+    if (addDays(key, days) !== todo.date) continue;
+    rows.push({
+      kind: 'todo_day_before',
+      id: todo.id,
+      title: todo.title,
+      icon: TODO_ICON,
+      timeMinutes: fireAt,
+      detail: dayBeforeDetail(days, clockMinute(todo.timeMinutes)),
+    });
+  }
+  rows.sort((a, b) => (a.timeMinutes - b.timeMinutes)
+    || (a.kind < b.kind ? -1 : a.kind > b.kind ? 1 : 0)
+    || (Number(a.id) - Number(b.id)));
+  return rows;
 }
 
 

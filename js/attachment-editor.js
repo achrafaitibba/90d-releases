@@ -6,15 +6,18 @@
 
 import { h, toast } from './dom.js';
 import { openImageLightbox } from './image-lightbox.js';
-import { nextId, store } from './store.js';
-import { deleteAttachment, deleteAttachmentDocs, fetchAttachment, uploadAttachment } from './firebase.js';
+import { nextId } from './store.js';
+import { activeWriteUid, deleteAttachment, deleteAttachmentDocs, fetchAttachment, uploadAttachment } from './firebase.js';
 import {
   MAX_ATTACHMENTS_PER_TICKET, attachmentsToWire, base64ToText, attachmentDataUrl,
   formatAttachmentSize, parseAttachments, prepareAttachmentFile, previewKind,
 } from './attachments.js';
 
+// V16 R4: the account whose data is loaded, only while it is still the live
+// Firebase auth account (demo mode: 'demo'). null = account changed or signed
+// out: the write helper throws `account-changed` instead of writing stale bytes.
 function authorUid() {
-  return store.user?.uid || 'demo';
+  return activeWriteUid();
 }
 
 function downloadDoc(doc, fallbackName) {
@@ -313,11 +316,16 @@ export function ticketAttachmentsEditor({ ticket = null } = {}) {
           uploaded.push(draft);
         }
       } catch (err) {
-        for (const draft of uploaded) {
-          try {
-            // eslint-disable-next-line no-await-in-loop
-            await deleteAttachment(authorUid(), draft.id);
-          } catch { /* best effort */ }
+        // Best-effort cleanup of this save's uploads; if the account changed
+        // mid-save the cleanup is skipped and the original error surfaces.
+        const cleanupUid = authorUid();
+        if (cleanupUid) {
+          for (const draft of uploaded) {
+            try {
+              // eslint-disable-next-line no-await-in-loop
+              await deleteAttachment(cleanupUid, draft.id);
+            } catch { /* best effort */ }
+          }
         }
         throw err;
       }

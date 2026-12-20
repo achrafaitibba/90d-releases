@@ -32,5 +32,7 @@ export const isFirebaseConfigured = Boolean(
 // snapshot) and keeps every other collection unchanged (docs/FEATURES_V14.md);
 // v15 adds the Hijri adjustment scalars, hobby start dates, per-project ticket
 // prefixes + ticket numbers, and nullable/itemised targets
-// (docs/FEATURES_V15.md §10).
-export const SNAPSHOT_SCHEMA = 15;
+// (docs/FEATURES_V15.md §10); v16 adds the day-before reminder fields on
+// hobbies/todos and per-subtask alarm times (docs/FEATURES_V16.md §6) — no new
+// collections or top-level scalars.
+export const SNAPSHOT_SCHEMA = 16;

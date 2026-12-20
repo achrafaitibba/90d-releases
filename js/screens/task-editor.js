@@ -4,6 +4,7 @@
 import { h, dialog, toast } from '../dom.js';
 import { labelToMinutes, minutesToLabel } from '../dates.js';
 import { bindFreeHours, freeHoursSection } from '../free-hours-ui.js';
+import { DAY_BEFORE_DEFAULT_DAYS, DAY_BEFORE_DEFAULT_TIME, DAY_BEFORE_MAX_DAYS } from '../snapshot.js';
 import {
   deleteLibraryTask, deleteTodo, saveLibraryTask, saveTodo, store,
 } from '../store.js';
@@ -27,6 +28,49 @@ export function openTaskEditor({ date, todo = null, onSaved } = {}) {
     disabled: todo?.timeMinutes == null,
   });
   const preInput = h('input', { type: 'number', min: '0', max: '1440', value: String(todo?.preReminderMinutes ?? 10) });
+  // v16 §2.1/§2.3: day-before reminder for custom tasks (off by default; when
+  // enabled the defaults are 1 day before at 20:00).
+  const dayBeforeOn = (todo?.dayBeforeDays ?? 0) > 0;
+  const dayBeforeCheckbox = h('input', {
+    type: 'checkbox',
+    class: 'day-before-toggle',
+    'data-focus': 'dayBeforeToggle',
+    'aria-label': 'Remind me before day',
+    checked: dayBeforeOn,
+  });
+  const dayBeforeDaysSelect = h('select', {
+    class: 'day-before-days',
+    'data-focus': 'dayBeforeDays',
+    'aria-label': 'Days before',
+  }, Array.from({ length: DAY_BEFORE_MAX_DAYS }, (_, index) => index + 1).map((n) => h('option', {
+    value: String(n),
+    text: n === 1 ? '1 day before' : `${n} days before`,
+  })));
+  dayBeforeDaysSelect.value = String(dayBeforeOn
+    ? Math.min(DAY_BEFORE_MAX_DAYS, Math.max(1, Number(todo?.dayBeforeDays) || DAY_BEFORE_DEFAULT_DAYS))
+    : DAY_BEFORE_DEFAULT_DAYS);
+  const dayBeforeTimeInput = h('input', {
+    type: 'time',
+    class: 'day-before-time',
+    'data-focus': 'dayBeforeTime',
+    'aria-label': 'Day-before reminder time',
+    value: minutesToLabel(dayBeforeOn && todo?.dayBeforeTimeMinutes != null
+      ? todo.dayBeforeTimeMinutes
+      : DAY_BEFORE_DEFAULT_TIME),
+  });
+  const dayBeforeControls = h('div', { class: 'day-before-controls', hidden: !dayBeforeOn },
+    h('div', { class: 'field day-before-field' },
+      h('label', { text: 'Days before' }), dayBeforeDaysSelect),
+    h('div', { class: 'field day-before-field' },
+      h('label', { text: 'Time' }), dayBeforeTimeInput));
+  dayBeforeCheckbox.addEventListener('change', () => {
+    dayBeforeControls.hidden = !dayBeforeCheckbox.checked;
+  });
+  const dayBeforeBlock = h('div', { class: 'day-before-block' },
+    h('label', { class: 'checkbox-row day-before-toggle-row' },
+      dayBeforeCheckbox, h('span', { text: 'Remind me before day' })),
+    dayBeforeControls,
+    h('div', { class: 'helper small muted', text: 'One reminder before the task day (rings on the Android app).' }));
   // v13: custom-task comment (shown on the Today card and copied to the library
   // when the task is canceled and moved there).
   const commentInput = h('textarea', {
@@ -79,6 +123,20 @@ export function openTaskEditor({ date, todo = null, onSaved } = {}) {
       toast('Give the task a title', 'error');
       return false;
     }
+    // v16 §2.1/§5: day-before validation — days 1..7 and a valid time when on.
+    const dayBeforeEnabled = dayBeforeCheckbox.checked;
+    const dayBeforeDays = dayBeforeEnabled
+      ? (Number(dayBeforeDaysSelect.value) || DAY_BEFORE_DEFAULT_DAYS)
+      : 0;
+    const dayBeforeTime = dayBeforeEnabled ? labelToMinutes(dayBeforeTimeInput.value) : null;
+    if (dayBeforeEnabled && !(dayBeforeDays >= 1 && dayBeforeDays <= DAY_BEFORE_MAX_DAYS)) {
+      toast('Days before must be between 1 and 7', 'error');
+      return false;
+    }
+    if (dayBeforeEnabled && (dayBeforeTime == null || dayBeforeTime < 0 || dayBeforeTime > 1439)) {
+      toast('Pick a time for the day-before reminder', 'error');
+      return false;
+    }
     saveTodo({
       id: todo?.id,
       date,
@@ -88,6 +146,8 @@ export function openTaskEditor({ date, todo = null, onSaved } = {}) {
       preReminderMinutes: Number(preInput.value) || 0,
       done: todo?.done ?? false,
       comment: commentInput.value.trim(),
+      dayBeforeDays,
+      dayBeforeTimeMinutes: dayBeforeTime,
     });
     toast(isEdit ? 'Task updated' : 'Task added');
     if (onSaved) onSaved();
@@ -103,6 +163,7 @@ export function openTaskEditor({ date, todo = null, onSaved } = {}) {
       field('End time', endInput),
       freeHours.node,
       field('Remind me before (minutes)', preInput),
+      dayBeforeBlock,
       field('Comment', commentInput),
       h('div', { class: 'helper small muted', text: 'Alarms and reminders ring on the Android app.' })),
     actions: [
