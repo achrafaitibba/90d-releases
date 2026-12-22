@@ -257,6 +257,36 @@ function restoreFocus(info, scope) {
   }
 }
 
+// V18 §2: the whole-shell swap also recreates scrollable regions inside the
+// screen (the project board's horizontal `.board` and per-column
+// `.board-tickets`), which resets their scroll offsets on every store emit
+// (ticket move, sync, publish). Anything opting in with `data-scroll-key` gets
+// its scrollTop/scrollLeft carried across the swap, just like window scroll and
+// focus: capture from the outgoing tree before building, restore onto the
+// matching element of the new tree after replacing. Assigning past the new max
+// lets the browser clamp naturally when the content shrank.
+function captureInnerScroll(scope) {
+  const entries = [];
+  if (!scope) return entries;
+  const seen = new Set();
+  for (const el of scope.querySelectorAll('[data-scroll-key]')) {
+    const key = el.dataset.scrollKey;
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    entries.push({ key, top: el.scrollTop, left: el.scrollLeft });
+  }
+  return entries;
+}
+
+function restoreInnerScroll(entries, scope) {
+  for (const { key, top, left } of entries) {
+    const el = scope.querySelector(`[data-scroll-key="${CSS.escape(key)}"]`);
+    if (!el) continue;
+    el.scrollTop = top;
+    el.scrollLeft = left;
+  }
+}
+
 function appBanner() {
   if (store.mode === 'demo') {
     return h('div', { class: 'banner info' },
@@ -314,6 +344,7 @@ export function renderApp(route) {
   activeRoute = route;
   const focus = captureFocus();
   const scroll = window.scrollY;
+  const innerScroll = captureInnerScroll(root);
   const screen = getScreen(route);
   const banner = appBanner();
 
@@ -348,6 +379,7 @@ export function renderApp(route) {
   // and caret onto the new element afterwards.
   withDomSwap(() => {
     root.replaceChildren(shell);
+    restoreInnerScroll(innerScroll, shell);
     window.scrollTo(0, scroll);
     restoreFocus(focus, shell);
   });

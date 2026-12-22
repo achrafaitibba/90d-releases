@@ -46,7 +46,7 @@ Everything the phone does except device-only features:
 ## V14 additions
 
 - **Ticket attachments** — from the ticket editor attach images/screenshots or any
-  file (≤512 KB each, 8 per ticket; images are downscaled): draft previews before
+  file (≤750 KB each since V18, 8 per ticket; images are downscaled): draft previews before
   saving, images shown inline in the editor and in a card's expanded **Details**,
   files offer **Download** and a **Preview** when the browser can render them, and
   a `📎 n` badge marks tickets with attachments. Metadata syncs in the snapshot;
@@ -67,6 +67,20 @@ Everything the phone does except device-only features:
 - **Copy as text with priority** — the copied block now prefixes the title with
   `[Priority n/3]` (3/3 = highest) so shared text is readable without app
   context; labels still go on their own line before the title.
+
+## V18 additions
+
+- **Attachments up to 750 KB** — the per-file cap is **750 KiB (768,000 bytes)**,
+  the largest raw file whose base64 payload plus metadata fits Firestore's 1 MiB
+  single-document limit; the 8-per-ticket cap is unchanged. Storage is the
+  **exact same V14 single document** (`users/{uid}/sync/att_{id}` with base64
+  `data`) — no chunking, no new fields, no new sync code, no rules/wire-schema
+  change. Images are still downscaled to ≤1600 px; ZIP export/import uses the
+  same 750 KB limit.
+- **Board scroll stays put** — project-board column scroll positions and the
+  horizontal board scroll now survive ticket moves/edits and sync/publish
+  re-renders, so moving a ticket (or a background re-render while scrolling)
+  no longer jumps the column to the top.
 
 ## Projects & notes
 

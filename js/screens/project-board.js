@@ -444,8 +444,9 @@ function statusColumn(project, status, isDefault) {
         text: '✓ done',
       }) : null),
     // v15 §9: the ticket list is the bounded scrolling area; the head and the
-    // Add button stay visible around it.
-    h('div', { class: 'board-tickets' },
+    // Add button stay visible around it. V18 §2: its scroll offset is preserved
+    // across the shell's whole-tree re-render (ticket move / sync / publish).
+    h('div', { class: 'board-tickets', 'data-scroll-key': `board-${project.id}-col-${status.id}` },
       tickets.length
         ? tickets.map((ticket) => ticketCard(project, ticket))
         : h('div', { class: 'board-empty', text: 'No tickets' })),
@@ -494,7 +495,9 @@ export function projectBoardScreen(rawId, query = {}) {
       ].filter(Boolean),
     }),
     labelFilterBar(),
-    h('div', { class: 'board', 'data-project-id': String(project.id) }, project.statuses.map((status) => statusColumn(project, status, status.id === project.defaultStatusId))),
+    // V18 §2: scroll keys opt both the horizontal board and the per-column lists
+    // into shell.js's inner-scroll preservation across re-renders.
+    h('div', { class: 'board', 'data-project-id': String(project.id), 'data-scroll-key': `board-${project.id}` }, project.statuses.map((status) => statusColumn(project, status, status.id === project.defaultStatusId))),
     h('div', { class: 'board-foot', text: `New tickets go to “${(project.statuses.find((s) => s.id === project.defaultStatusId) || project.statuses[0])?.name}”. Tickets and the project note stay in sync both ways.` }),
     project.statuses.length > 1 ? h('div', { class: 'board-swipe-hint', text: '← swipe sideways for more statuses →' }) : null,
     h('div', { style: { height: '16px' } }),

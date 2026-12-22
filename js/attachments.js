@@ -11,7 +11,13 @@
 //
 // Everything here except the browser-only file helpers is pure Node-testable.
 
-export const MAX_ATTACHMENT_BYTES = 512 * 1024; // 512 KiB raw
+// V18: 750 KiB raw (768,000 bytes). This is the largest file whose base64
+// payload plus document metadata still fits Firestore's 1 MiB (1,048,576 B)
+// single-document limit: 768,000 raw -> 1,024,000 base64 chars + ~1-2 KB
+// metadata. Files stay in the exact V14 single-document shape (`data` base64);
+// no chunking and no new fields.
+export const MAX_ATTACHMENT_BYTES = 750 * 1024;
+export const ATTACHMENT_LIMIT_LABEL = '750 KB';
 export const MAX_ATTACHMENTS_PER_TICKET = 8;
 export const MAX_IMAGE_SIDE = 1600;
 export const ATTACHMENT_NAME_MAX = 200;
@@ -101,6 +107,11 @@ export function remainingAttachmentSlots(attachments) {
 }
 
 /** Human size for attachment rows ("< 1 KB", "12.4 KB", "1.2 MB"). */
+/** Rejection text for a file over the per-file cap. */
+export function attachmentLimitMessage(name, bytes) {
+  return `“${safeAttachmentName(name, 'attachment')}” is ${formatAttachmentSize(bytes)} — the limit is ${ATTACHMENT_LIMIT_LABEL} per file.`;
+}
+
 export function formatAttachmentSize(bytes) {
   const size = Math.max(0, Number(bytes) || 0);
   if (size < 1024) return `${size} B`;
@@ -371,7 +382,7 @@ export async function compressImageFile(file, maxBytes = MAX_ATTACHMENT_BYTES) {
       type = 'image/jpeg';
     }
     if (blob.size > maxBytes) {
-      throw new Error(`That image is too large even after resizing (limit ${formatAttachmentSize(maxBytes)}).`);
+      throw new Error(`That image is too large even after resizing (limit ${ATTACHMENT_LIMIT_LABEL}).`);
     }
     return { blob, mime: type };
   } finally {
@@ -412,7 +423,7 @@ export async function prepareAttachmentFile(file, id) {
   if (file.size > MAX_ATTACHMENT_BYTES) {
     return {
       ok: false,
-      error: `“${originalName}” is ${formatAttachmentSize(file.size)} — the limit is ${formatAttachmentSize(MAX_ATTACHMENT_BYTES)} per file.`,
+      error: attachmentLimitMessage(originalName, file.size),
     };
   }
   try {

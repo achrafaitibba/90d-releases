@@ -9,8 +9,8 @@ import { openImageLightbox } from './image-lightbox.js';
 import { nextId } from './store.js';
 import { activeWriteUid, deleteAttachment, deleteAttachmentDocs, fetchAttachment, uploadAttachment } from './firebase.js';
 import {
-  MAX_ATTACHMENTS_PER_TICKET, attachmentsToWire, base64ToText, attachmentDataUrl,
-  formatAttachmentSize, parseAttachments, prepareAttachmentFile, previewKind,
+  ATTACHMENT_LIMIT_LABEL, MAX_ATTACHMENTS_PER_TICKET, attachmentsToWire, base64ToText,
+  attachmentDataUrl, formatAttachmentSize, parseAttachments, prepareAttachmentFile, previewKind,
 } from './attachments.js';
 
 // V16 R4: the account whose data is loaded, only while it is still the live
@@ -283,7 +283,7 @@ export function ticketAttachmentsEditor({ ticket = null } = {}) {
     node: h('div', { class: 'field attachment-field' },
       h('label', { text: 'Attachments' }),
       h('div', { class: 'attachment-head' },
-        h('span', { class: 'small muted', text: 'Images and files (max 8 · 512 KB each)' }),
+        h('span', { class: 'small muted', text: `Images and files (max ${MAX_ATTACHMENTS_PER_TICKET} · ${ATTACHMENT_LIMIT_LABEL} each)` }),
         countLabel,
         addButton),
       fileInput,
