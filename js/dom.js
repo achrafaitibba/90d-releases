@@ -143,3 +143,31 @@ export const clamp = (v, min, max) => Math.min(max, Math.max(min, v));
 export function requestRender() {
   window.dispatchEvent(new CustomEvent('90d:refresh'));
 }
+
+// --------------------------------------------------------------- dom swaps
+// The shell re-renders by replacing the whole tree. Removing the focused input
+// makes Chromium fire `blur`/`focusout` on the old (still connected) element,
+// which used to run every blur-commit handler against a stale closure and feed
+// a render loop (V17 §3). `withDomSwap` marks the synchronous replace so blur
+// handlers can tell a render-caused blur from a real user blur; `isSwapBlur`
+// also catches blurs fired on an element that has already been detached.
+
+let domSwapDepth = 0;
+
+export function withDomSwap(fn) {
+  domSwapDepth += 1;
+  try {
+    return fn();
+  } finally {
+    domSwapDepth -= 1;
+  }
+}
+
+export function isDomSwap() {
+  return domSwapDepth > 0;
+}
+
+/** True when a blur is caused by a render replacing/removing the element. */
+export function isSwapBlur(el) {
+  return domSwapDepth > 0 || !el?.isConnected;
+}

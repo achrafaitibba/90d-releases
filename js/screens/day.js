@@ -4,7 +4,7 @@
 import { h, dialog, toast } from '../dom.js';
 import { icon } from '../icons.js';
 import { fullDateLabel, todayKey, minutesToLabel } from '../dates.js';
-import { TYPES, isTodoCanceled, showsOn, todosFor } from '../logic.js';
+import { TYPES, isTodoCanceled, requiredOn, showsOn, todosFor } from '../logic.js';
 import { checkButton, emptyHint, groupLabel, header, hobbyCard } from '../components.js';
 import { dayDetail } from '../dayview.js';
 import {
@@ -15,14 +15,19 @@ import { hijriShortLabel } from '../hijri.js';
 import { openTaskEditor } from '../screens/task-editor.js';
 import { goBack, navigate } from '../router.js';
 
-// v15 §5: a before-start card stays a normal hobby card, with a small
-// "optional" hint appended (the shared card markup is not rebuilt).
+// v15 §5 / v17 §1.4: an Optional card stays a normal hobby card with a small
+// dynamic hint appended (the shared card markup is not rebuilt). The hint says
+// why it is optional: before the start date, or a non-scheduled occurrence
+// (e.g. alsoOccasional common task on a day it is not scheduled).
 function optionalHobbyCard(db, hobby, key) {
   const card = hobbyCard(db, hobby, key, { context: 'day', onOpen: (hh) => navigate(`/hobby/${hh.id}`) });
   card.classList.add('optional-card');
+  const beforeStart = Boolean(hobby.startDate && key < hobby.startDate);
   card.appendChild(h('div', {
     class: 'optional-card-hint small muted',
-    text: `Optional — this hobby starts ${gregorianDateLabel(hobby.startDate)}.`,
+    text: beforeStart
+      ? `Optional — this hobby starts ${gregorianDateLabel(hobby.startDate)}.`
+      : 'Optional — not scheduled today; logging it never counts as missed.',
   }));
   return card;
 }
@@ -98,12 +103,13 @@ export function dayScreen(rawKey) {
   const key = /^\d{4}-\d{2}-\d{2}$/.test(rawKey) ? rawKey : todayKey();
   const isToday = key === todayKey();
   const hobbies = db.hobbies.filter((hobby) => showsOn(hobby, key));
-  // v15 §5: a day before the hobby's start date is optional — still shown (and
-  // loggable) but grouped separately and never counted as required.
-  const beforeStart = hobbies.filter((hobby) => hobby.startDate && key < hobby.startDate);
-  const active = hobbies.filter((hobby) => !(hobby.startDate && key < hobby.startDate));
-  const scheduled = active.filter((hobby) => hobby.type !== TYPES.OCCASIONAL);
-  const occasional = active.filter((hobby) => hobby.type === TYPES.OCCASIONAL);
+  // v17 §1.4: required non-occasional → Scheduled; non-required non-occasional
+  // (pre-start AND non-scheduled alsoOccasional occurrences) → Optional;
+  // occasional unchanged. Optional rows stay shown + loggable, never required.
+  const nonOccasional = hobbies.filter((hobby) => hobby.type !== TYPES.OCCASIONAL);
+  const scheduled = nonOccasional.filter((hobby) => requiredOn(hobby, key));
+  const optional = nonOccasional.filter((hobby) => !requiredOn(hobby, key));
+  const occasional = hobbies.filter((hobby) => hobby.type === TYPES.OCCASIONAL);
   const todos = todosFor(db, key);
 
   const node = h('div', null,
@@ -121,11 +127,11 @@ export function dayScreen(rawKey) {
         ...scheduled.map((hobby) => hobbyCard(db, hobby, key, { context: 'day', onOpen: (hh) => navigate(`/hobby/${hh.id}`) })),
         occasional.length ? groupLabel('Occasional') : null,
         ...occasional.map((hobby) => hobbyCard(db, hobby, key, { context: 'day', onOpen: (hh) => navigate(`/hobby/${hh.id}`) })),
-        beforeStart.length
+        optional.length
           ? h('div', { class: 'optional-group' },
-            groupLabel('Optional (before the start date)'),
-            h('div', { class: 'optional-group-hint small muted', text: 'These hobbies start later — logging now is optional and never counts as missed.' }),
-            ...beforeStart.map((hobby) => optionalHobbyCard(db, hobby, key)))
+            groupLabel('Optional'),
+            h('div', { class: 'optional-group-hint small muted', text: 'Logging these is optional — it never counts as missed.' }),
+            ...optional.map((hobby) => optionalHobbyCard(db, hobby, key)))
           : null,
       )
       : h('div', { class: 'card' }, emptyHint('No hobbies for this day.')),

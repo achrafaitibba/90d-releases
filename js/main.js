@@ -5,7 +5,7 @@ import { DEMO, isFirebaseConfigured } from './config.js';
 import { applyTheme } from './theme.js';
 import { initShell, renderApp } from './shell.js';
 import { startRouter, route, currentRoute } from './router.js';
-import { store, flushPublish, resetLocalState } from './store.js';
+import { store, flushPublish, resetLocalState, backfillCompletionSnapshots } from './store.js';
 import { DOMAINS, parseSnapshot } from './snapshot.js';
 import buildDemoSnapshot from './demo.js';
 import { seedDemoAttachments } from './attachments.js';
@@ -270,6 +270,9 @@ function startLive() {
     const data = await readHobbies(uid);
     if (!data || !canActAsCurrent(uid)) return false;
     store.setRemote(DOMAINS.HOBBY, data);
+    // V17 §2.1 #7: live remote snapshots freeze legacy completed reviews once
+    // (idempotent; no-op when everything already has a snapshot).
+    backfillCompletionSnapshots();
     return true;
   };
   store.refreshManagement = async () => {
@@ -285,7 +288,9 @@ function startLive() {
     if (!uid || !canActAsCurrent(uid)) return false;
     const data = await readHobbies(uid);
     if (!data || !canActAsCurrent(uid)) return false;
-    return store.pullOnly(DOMAINS.HOBBY, data);
+    const adopted = store.pullOnly(DOMAINS.HOBBY, data);
+    if (adopted) backfillCompletionSnapshots();
+    return adopted;
   };
   store.pullManagement = async () => {
     const uid = currentAuthUid();
@@ -374,6 +379,10 @@ function startLive() {
       if (currentAuthUid() !== uid) return;
       hobbyFirst = data;
       store.setRemote(DOMAINS.HOBBY, data);
+      // V17 §2.1 #7: backfill legacy completed reviews on every live snapshot
+      // (no-op unless one is missing its frozen percentage); demo never lands
+      // here because loadDemo() seeds the DB directly.
+      backfillCompletionSnapshots();
       maybeMigrate();
     },
     onManagementSnapshot(data, uid) {

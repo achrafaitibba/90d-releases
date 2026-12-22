@@ -16,6 +16,7 @@ import {
 import { header, syncPillSlot } from '../components.js';
 import { domainPill } from '../shell.js';
 import {
+  backfillCompletionSnapshots,
   beginDestructiveWrite, cancelDestructiveWrite, clearHobbiesData, clearManagementData,
   deleteLocalBackups, flushPublish, importHobbiesData, importManagementData, listLocalBackups,
   hijriAdjustments, localBackupsStatus, resetTracking, setChallengeStart,
@@ -805,6 +806,12 @@ async function applyExplicitReplacement(domain, applyFn, successMessage) {
   beginDestructiveWrite(domain, { reason: BACKUP_REASONS.PRE_IMPORT, forceBackup: true });
   try {
     applyFn();
+    // V17 §2.1 #7: an explicit hobbies import / local-backup restore freezes
+    // legacy completed reviews at the current live percentage before the
+    // pending publish below. (The in-memory demo *seed* is loaded directly by
+    // main.js loadDemo() and never passes through here, so demo stays on the
+    // V14 live-glow behaviour until the user explicitly imports/restores.)
+    if (domain === DOMAINS.HOBBY) backfillCompletionSnapshots();
     await flushPublish();
   } finally {
     if (store.domains[domain].destructive) cancelDestructiveWrite(domain);
@@ -860,6 +867,9 @@ function confirmRestoreRemote(domain, entry) {
               return;
             }
             store.pullOnly(domain, result.snapshot);
+            // V17 §2.1 #7: a restored backup may predate completedPct — freeze
+            // its legacy completed reviews once and let the store publish them.
+            if (domain === DOMAINS.HOBBY) backfillCompletionSnapshots();
             toast(`${label} restored from backup`);
             await loadBackups(domain, { force: true });
           } catch (err) {

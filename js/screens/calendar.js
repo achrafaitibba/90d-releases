@@ -3,9 +3,9 @@
 import { h, dialog, requestRender } from '../dom.js';
 import { icon } from '../icons.js';
 import { monthCells, monthTitle, todayKey, parseKey, fullDateLabel, DAY_NAMES_SHORT } from '../dates.js';
-import { header } from '../components.js';
+import { achievementsCard, header } from '../components.js';
 import { dayDetail } from '../dayview.js';
-import { achievementStats, isDayComplete, reviewFor } from '../logic.js';
+import { isDayComplete, reviewFor } from '../logic.js';
 import { hijriAdjustments, store } from '../store.js';
 import { hijriDataAttr, hijriDayMonthLabel } from '../date-picker.js';
 import { hijriFromKey, hijriRangeLabel } from '../hijri.js';
@@ -61,26 +61,6 @@ function openJumpDialog() {
   });
 }
 
-function achievementsCard(db, key) {
-  const stats = achievementStats(db, key);
-  return h('section', { class: 'card achievements-card', 'aria-label': 'Achievements' },
-    h('div', { class: 'achievements-head' },
-      h('span', { class: 'card-title', text: 'Achievements' }),
-      h('span', { class: 'achievement-hint', text: 'Selected day' })),
-    h('div', { class: 'achievement-single' },
-      h('div', { class: 'achievement-line' },
-        h('span', { class: 'achievement-label', text: 'BY IMPORTANCE' }),
-        h('span', { class: 'achievement-pct', text: stats.label })),
-      h('div', {
-        class: 'achievement-bar',
-        role: 'progressbar',
-        'aria-label': 'Importance-weighted achievement',
-        'aria-valuemin': '0',
-        'aria-valuemax': '100',
-        'aria-valuenow': String(stats.pct),
-      }, h('div', { class: 'achievement-fill weighted', style: { width: `${stats.pct}%` } }))));
-}
-
 function calendarCard(db) {
   const cells = monthCells(state.year, state.month);
   const today = todayKey();
@@ -134,7 +114,7 @@ export function calendarScreen() {
     header({ eyebrow: 'Calendar', title: 'Your days' }),
     h('div', { class: 'calendar-layout two-col' },
       h('div', null, calendarCard(db)),
-      h('div', { class: 'day-detail-col' }, achievementsCard(db, state.selected), dayDetail(db, state.selected, { inCalendar: true }))),
+      h('div', { class: 'day-detail-col' }, achievementsCard(db, state.selected, 'Selected day'), dayDetail(db, state.selected, { inCalendar: true }))),
     h('div', { style: { height: '12px' } }),
   );
   return { node, wide: true };

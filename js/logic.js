@@ -140,11 +140,17 @@ export function showsOn(hobby, key) {
 }
 
 /**
- * v15 required-ness (contract §5): a hobby counts on a date only when it
- * existed then — `showsOn(hobby, key) && key >= hobby.startDate`. Every
- * expected / completion / streak / total computation uses this; `showsOn`
- * stays the display predicate so optional days before the start date still
- * render on the day screens.
+ * v17 §1.2 required-ness: a hobby is expected on a date only when it is
+ * **scheduled** there (`scheduledOn`) and already existed (`key >= startDate`).
+ * Every expected / completion / streak / total computation uses this;
+ * `showsOn` stays the display predicate so optional occurrences (an
+ * `alsoOccasional` common task on a non-scheduled day, a pre-start day) still
+ * render on the day screens and can be logged/canceled without ever counting
+ * as missed or inflating the day's expected total.
+ *
+ * - OCCASIONAL hobbies are never required (v15 §4);
+ * - the `alsoOccasional` display fallback is NOT required (v17 §1.2);
+ * - pre-start scheduled occurrences are NOT required (v15 §5).
  */
 export function requiredOn(hobby, key) {
   if (!hobby) return false;
@@ -153,7 +159,7 @@ export function requiredOn(hobby, key) {
   // “missed”. (showsOn stays true for display/logging.)
   if (hobby.type === TYPES.OCCASIONAL) return false;
   if (hobby.startDate && key < hobby.startDate) return false;
-  return showsOn(hobby, key);
+  return scheduledOn(hobby, key);
 }
 
 /**
@@ -166,7 +172,8 @@ export function requiredOn(hobby, key) {
  * scheduled occurrence exist that day" must use this instead of `requiredOn`
  * (challenge totals, challenge streaks, the calendar streak eligibility,
  * Android `Schedule.nextOccurrence`); expected/completion/display maths keeps
- * `requiredOn`.
+ * `requiredOn` (v17 §1.2: scheduled + started only — `alsoOccasional`
+ * non-scheduled days are optional, not required).
  */
 export function scheduleEligible(hobby, key) {
   if (!hobby) return false;
@@ -216,10 +223,11 @@ export function customTodosFor(db, key) {
  * the global challenge streak: it neither increments the streak nor breaks it.
  *
  * v16 §1.2 canonical rule (Android `fullyCanceledDates` parity): expected items
- * = non-occasional hobbies with `requiredOn(hobby, key)` (includes
- * `alsoOccasional` common tasks; pre-start hobbies excluded) + that day's
- * custom todos (`customTodosFor`, canceled ones included). True iff at least one
- * expected item exists and every one of them is canceled.
+ * = non-occasional hobbies with `requiredOn(hobby, key)` (v17 §1.2: scheduled
+ * and started only — `alsoOccasional` non-scheduled and pre-start occurrences
+ * are optional and never keep the day active) + that day's custom todos
+ * (`customTodosFor`, canceled ones included). True iff at least one expected
+ * item exists and every one of them is canceled.
  */
 export function isDayCanceled(db, key) {
   let sawItem = false;
@@ -260,7 +268,11 @@ export function commentFor(db, hobbyId, key) {
 }
 
 export function reviewFor(db, key) {
-  return db.reviews.get(key) || { date: key, rating: 0, summary: '', completed: false, updatedAt: 0 };
+  // v17 §2: `completedPct` is the frozen importance-weighted percentage saved
+  // when the day was marked completed (null = no snapshot yet).
+  return db.reviews.get(key) || {
+    date: key, rating: 0, summary: '', completed: false, completedPct: null, updatedAt: 0,
+  };
 }
 
 export function todosFor(db, key) {
@@ -447,14 +459,74 @@ export function achievementStats(db, key) {
   return { earned, total, pct, label: achievementPercentLabel(pct) };
 }
 
+// ------------------------------------------------- v17 persistent completion
+
 /**
- * A day "glows" on the calendar when its importance-weighted achievement is
- * exactly 100% and at least one weighted item exists (v14 feature E). Rating /
- * completed flag are deliberately NOT used.
+ * A valid saved completion snapshot: a finite number (or numeric string) in
+ * `0..100`, else null. Mirrors the wire/parse normalisation (`completedPct` is
+ * only meaningful when the review is completed).
+ */
+export function validCompletedPct(value) {
+  if (value == null || value === '' || typeof value === 'boolean') return null;
+  if (typeof value !== 'number' && typeof value !== 'string') return null;
+  const n = Number(value);
+  return Number.isFinite(n) && n >= 0 && n <= 100 ? n : null;
+}
+
+/**
+ * v17 §2.1/§2.4: the single completion view for a date. `live` is always the
+ * current importance-weighted achievement; `savedPct` is the frozen percentage
+ * stored when "Day completed" was checked (null when uncompleted or absent).
+ * `pct`/`label` are what the big label and bar show (`savedPct ?? live.pct`),
+ * `liveLabel` the small live figure, `progress` = `pct / 100` (0..1).
+ * `isComplete` is the saved-aware glow predicate: a saved snapshot decides on
+ * its own value (`>= 100`); without one, fall back to the V14 live rule
+ * (at least one weighted item and exactly 100%).
+ */
+export function completionState(db, key) {
+  const live = achievementStats(db, key);
+  const review = reviewFor(db, key);
+  const savedPct = review.completed ? validCompletedPct(review.completedPct) : null;
+  const pct = savedPct != null ? savedPct : live.pct;
+  return {
+    live,
+    savedPct,
+    pct,
+    label: achievementPercentLabel(pct),
+    liveLabel: achievementPercentLabel(live.pct),
+    progress: pct / 100,
+    isSaved: savedPct != null,
+    isComplete: savedPct != null ? savedPct >= 100 : (live.total > 0 && live.pct === 100),
+  };
+}
+
+/**
+ * v17 §2.1 #7 pure backfill planner: every review that is `completed` but has
+ * no valid `completedPct` snapshot gets the current live percentage
+ * (`round1(live.pct)`, even 0). Mutates the review records in place and returns
+ * how many changed; no timestamps (the store bumps `updatedAt` and publishes).
+ * Uncompleted reviews are never touched and a second run is a no-op.
+ */
+export function backfillCompletedPcts(db) {
+  let changed = 0;
+  for (const review of db.reviews.values()) {
+    if (!review || !review.completed || !review.date) continue;
+    if (validCompletedPct(review.completedPct) != null) continue;
+    review.completedPct = achievementStats(db, review.date).pct;
+    changed += 1;
+  }
+  return changed;
+}
+
+/**
+ * A day "glows" on the calendar when it is complete (v14 feature E, refined by
+ * v17 §2.1 #6): with a saved `completedPct` snapshot, only a saved 100% glows
+ * (the frozen percentage earns the glow regardless of later data changes);
+ * without one, the live rule applies — importance-weighted achievement exactly
+ * 100% with at least one weighted item. Rating is deliberately NOT used.
  */
 export function isDayComplete(db, key) {
-  const stats = achievementStats(db, key);
-  return stats.total > 0 && stats.pct === 100;
+  return completionState(db, key).isComplete;
 }
 
 /** "5/10 hobbies" breakdown for the summary card. */
@@ -696,8 +768,21 @@ export function recentLabels(count = 7) {
 /**
  * Activity / day-detail lines for a date.
  *
- * v16 §1.3: `{ includeCanceled = true }` also emits a display-only row for
- * every canceled occurrence (in hobby order):
+ * v17 §1.3 inclusion rule (Android `ActivityRules.include` parity): a hobby row
+ * is listed when
+ *  - it is **required** on that date (`requiredOn` — scheduled and started):
+ *    always listed, even when not done (✓/✗, as before);
+ *  - it has at least one **done** log on that date, regardless of schedule
+ *    (completed optional non-scheduled `alsoOccasional` occurrence, completed
+ *    pre-start occurrence, partially completed SUBTASKS, …);
+ *  - it is **canceled** on that date — only when the caller opts into canceled
+ *    rows (`includeCanceled: true`).
+ * Optional (non-required) occurrences with no done logs and not canceled are
+ * not listed, and OCCASIONAL hobbies only appear on days they were logged
+ * (`requiredOn` is always false for them).
+ *
+ * v16 §1.3: `{ includeCanceled = true }` emits a display-only row for every
+ * canceled occurrence (in hobby order):
  *   `{ hobby, canceled: true, cancelComment, done: false, detail: '',
  *      subDetail: '', comment, sessions: 0 }`
  * Active rows carry `canceled: false`. The default (`false`) keeps the V13
@@ -706,10 +791,10 @@ export function recentLabels(count = 7) {
 export function dayLogLines(db, key, { includeCanceled = false } = {}) {
   const lines = [];
   for (const hobby of db.hobbies) {
-    const isOccasional = hobby.type === TYPES.OCCASIONAL;
-    if (!isOccasional && !scheduledOn(hobby, key)) continue;
     // v13: canceled occurrences are excluded from activity lines; v16 §1.3:
-    // optionally emit them as display-only canceled rows instead.
+    // optionally emit them as display-only canceled rows instead. v17 §1.3:
+    // the canceled branch comes first so a canceled optional occurrence is
+    // still visible when the caller opts in.
     if (isHobbyCanceled(db, hobby, key)) {
       if (includeCanceled) {
         lines.push({
@@ -726,6 +811,9 @@ export function dayLogLines(db, key, { includeCanceled = false } = {}) {
       continue;
     }
     const logs = (db.logsByDay.get(`${hobby.id}|${key}`) || []).filter((l) => l.done);
+    // v17 §1.3: required rows are always listed; non-required rows (optional
+    // `alsoOccasional` / pre-start / OCCASIONAL) only when they have a done log.
+    if (!requiredOn(hobby, key) && !logs.length) continue;
     const subs = subtasksOf(db, hobby.id);
     const doneIds = doneSubtaskIds(db, hobby.id, key);
     const comment = commentFor(db, hobby.id, key);
@@ -764,8 +852,8 @@ export function dayLogLines(db, key, { includeCanceled = false } = {}) {
       continue;
     }
 
-    // Occasional hobbies only appear on days they were logged.
-    if (isOccasional && !logs.length) continue;
+    // (OCCASIONAL hobbies are covered by the `requiredOn` guard above: they are
+    // never required, so they only reach here when they have a done log.)
 
     const sessions = logs.length;
     const done = sessions > 0;

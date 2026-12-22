@@ -5,13 +5,13 @@ import { icon } from '../icons.js';
 import { fullDateLabel, todayKey, addDays, minutesToLabel } from '../dates.js';
 import { hijriShortLabel } from '../hijri.js';
 import {
-  TYPES, RATING_LABELS, achievementStats, alarmsOn, cancellationFor, computeSummary, customTodosFor,
-  doneSubtaskIds, effectiveTimes, isDone, isHobbyCanceled, isTodoCanceled, reviewFor, scheduledOn,
-  showsOn, subtasksOf, todosFor,
+  TYPES, RATING_LABELS, alarmsOn, cancellationFor, computeSummary, customTodosFor,
+  doneSubtaskIds, effectiveTimes, isDone, isHobbyCanceled, isTodoCanceled, requiredOn, reviewFor,
+  scheduledOn, showsOn, subtasksOf, todosFor,
 } from '../logic.js';
 import {
-  checkButton, challengeHeading, emptyHint, groupLabel, header, hobbyCard, openCancelTodoDialog,
-  sectionHead, stars, summaryCard, syncPillSlot,
+  achievementsCard, checkButton, challengeHeading, emptyHint, groupLabel, header, hobbyCard,
+  openCancelTodoDialog, sectionHead, stars, summaryCard, syncPillSlot,
 } from '../components.js';
 import {
   hijriAdjustments, setCompleted, setQuote, setRating, setTodoCanceled, store, toggleCheck,
@@ -250,11 +250,20 @@ function planCard(db, key) {
 
   const body = h('div', { class: 'collapsible-body' });
   if (planOpen) {
-    const scheduled = hobbies.filter((x) => x.type !== TYPES.OCCASIONAL);
+    // v17 §1.4: non-occasional hobbies split into Scheduled (required today) and
+    // Optional (pre-start or non-scheduled alsoOccasional); occasional + tasks
+    // keep their order (Tasks last in the plan).
+    const nonOccasional = hobbies.filter((x) => x.type !== TYPES.OCCASIONAL);
+    const scheduled = nonOccasional.filter((x) => requiredOn(x, key));
+    const optional = nonOccasional.filter((x) => !requiredOn(x, key));
     const occasional = hobbies.filter((x) => x.type === TYPES.OCCASIONAL);
     if (scheduled.length) {
       body.appendChild(groupLabel('Scheduled'));
       scheduled.forEach((hobby) => body.appendChild(planRow(db, hobby, key)));
+    }
+    if (optional.length) {
+      body.appendChild(groupLabel('Optional'));
+      optional.forEach((hobby) => body.appendChild(planRow(db, hobby, key)));
     }
     if (occasional.length) {
       body.appendChild(groupLabel('Occasional'));
@@ -388,26 +397,6 @@ function quoteTitleNode(db) {
     }));
 }
 
-function achievementsCard(db, key) {
-  const stats = achievementStats(db, key);
-  return h('section', { class: 'card achievements-card', 'aria-label': 'Achievements' },
-    h('div', { class: 'achievements-head' },
-      h('span', { class: 'card-title', text: 'Achievements' }),
-      h('span', { class: 'achievement-hint', text: 'Today' })),
-    h('div', { class: 'achievement-single' },
-      h('div', { class: 'achievement-line' },
-        h('span', { class: 'achievement-label', text: 'BY IMPORTANCE' }),
-        h('span', { class: 'achievement-pct', text: stats.label })),
-      h('div', {
-        class: 'achievement-bar',
-        role: 'progressbar',
-        'aria-label': 'Importance-weighted achievement',
-        'aria-valuemin': '0',
-        'aria-valuemax': '100',
-        'aria-valuenow': String(stats.pct),
-      }, h('div', { class: 'achievement-fill weighted', style: { width: `${stats.pct}%` } }))));
-}
-
 function filterToggle(totalLeft) {
   return h('div', { class: 'segmented', role: 'group', 'aria-label': 'Filter hobbies' },
     h('button', {
@@ -436,7 +425,12 @@ export function todayScreen() {
   const taskLeft = (todo) => !isTodoCanceled(todo) && !todo.done;
   const leftCount = [...allScheduled, ...allOccasional].filter(incomplete).length
     + allTasks.filter(taskLeft).length;
-  const scheduled = leftOnly ? allScheduled.filter(incomplete) : allScheduled;
+  // v17 §1.4: split non-occasional cards into Scheduled (required today) and
+  // Optional (pre-start or a non-scheduled alsoOccasional occurrence). "Left to
+  // do" keeps counting plan items, not the score.
+  const visibleScheduled = leftOnly ? allScheduled.filter(incomplete) : allScheduled;
+  const scheduled = visibleScheduled.filter((hobby) => requiredOn(hobby, key));
+  const optional = visibleScheduled.filter((hobby) => !requiredOn(hobby, key));
   const occasional = leftOnly ? allOccasional.filter(incomplete) : allOccasional;
   const tasks = leftOnly ? allTasks.filter(taskLeft) : allTasks;
 
@@ -451,11 +445,13 @@ export function todayScreen() {
           onclick: () => navigate('/new-hobby'),
         }))),
     db.hobbies.length || allTasks.length
-      ? (leftOnly && !scheduled.length && !occasional.length && !tasks.length
+      ? (leftOnly && !scheduled.length && !optional.length && !occasional.length && !tasks.length
         ? h('div', { class: 'card' }, h('div', { class: 'empty', text: 'Nothing left for today 🎉' }))
         : h('div', null,
           scheduled.length ? groupLabel('Scheduled') : null,
           ...scheduled.map((hobby) => hobbyCard(db, hobby, key, { onOpen: (hh) => navigate(`/hobby/${hh.id}`) })),
+          optional.length ? groupLabel('Optional') : null,
+          ...optional.map((hobby) => hobbyCard(db, hobby, key, { onOpen: (hh) => navigate(`/hobby/${hh.id}`) })),
           // v13: custom tasks live in a Tasks group between Scheduled and Occasional.
           tasks.length || !leftOnly
             ? h('div', { class: 'tasks-group' },
@@ -492,7 +488,7 @@ export function todayScreen() {
     }),
     summaryCard(db),
     h('div', { style: { height: '12px' } }),
-    achievementsCard(db, key),
+    achievementsCard(db, key, 'Today'),
     planCard(db, key),
     tomorrowTeaser(db),
     ratingCard(db, key),

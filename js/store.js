@@ -19,7 +19,10 @@ import {
 } from './snapshot.js';
 import { attachmentsToWire } from './attachments.js';
 import { todayKey } from './dates.js';
-import { TYPES, clampHobbyWeight } from './logic.js';
+import {
+  TYPES, clampHobbyWeight, achievementStats, achievementPercent, backfillCompletedPcts,
+  validCompletedPct,
+} from './logic.js';
 import { hijriAdjustmentsToWire, parseHijriAdjustments } from './hijri.js';
 
 const listeners = new Set();
@@ -1574,7 +1577,7 @@ export function setHobbyComment(hobbyId, key, comment) {
 function ensureReview(db, key) {
   let review = db.reviews.get(key);
   if (!review) {
-    review = { date: key, rating: 0, summary: '', completed: false, updatedAt: 0 };
+    review = { date: key, rating: 0, summary: '', completed: false, completedPct: null, updatedAt: 0 };
     db.reviews.set(key, review);
   }
   return review;
@@ -1588,12 +1591,61 @@ export function setRating(key, rating) {
   });
 }
 
+/**
+ * v17 §2.1: toggling "Day completed" also owns the frozen completion snapshot.
+ * - ON: store `completedPct = round1(live achievement pct)` (even 0 for an empty
+ *   day) in the same review mutation, computed before the flag changes; later
+ *   hobby/task edits never rewrite it.
+ * - OFF: clear `completedPct` to null; re-checking captures the then-current
+ *   live value.
+ * Rating/day-note edits go through setRating/setDaySummary and never touch the
+ * snapshot.
+ */
 export function setCompleted(key, completed) {
+  const on = Boolean(completed);
   mutate((db) => {
     const review = ensureReview(db, key);
-    review.completed = Boolean(completed);
+    if (on) {
+      const live = achievementStats(db, key);
+      review.completed = true;
+      review.completedPct = achievementPercent(live.earned, live.total);
+    } else {
+      review.completed = false;
+      review.completedPct = null;
+    }
     review.updatedAt = Date.now();
   });
+}
+
+/**
+ * v17 §2.1 #7: freeze legacy completed reviews (completed, no valid
+ * `completedPct` snapshot) at the current live achievement percentage. Runs the
+ * pure `backfillCompletedPcts` planner inside `mutate` only when there is
+ * something to fill (otherwise it is a true no-op: no emit, no publish, no
+ * dirty flag), bumps each filled review's `updatedAt`, and lets `markDirty`
+ * schedule the publish that shares the snapshots with the other client.
+ * Callers decide when it is safe to run: live remote snapshots, refresh/pull
+ * paths and explicit Settings restores/imports (main.js / settings.js). The
+ * in-memory demo seed (`?demo=1`) is loaded directly and never backfilled.
+ */
+export function backfillCompletionSnapshots() {
+  const pending = [];
+  for (const review of store.db.reviews.values()) {
+    if (review?.completed && review.date && validCompletedPct(review.completedPct) == null) pending.push(review.date);
+  }
+  if (!pending.length) return 0;
+  let count = 0;
+  mutate((db) => {
+    count = backfillCompletedPcts(db);
+    if (count > 0) {
+      const at = Date.now();
+      for (const date of pending) {
+        const review = db.reviews.get(date);
+        if (review) review.updatedAt = at;
+      }
+    }
+  });
+  return count;
 }
 
 export function setDaySummary(key, summary) {

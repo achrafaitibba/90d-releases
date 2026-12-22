@@ -1,6 +1,6 @@
 // Note editor — checklist rows, move-to-project, project link.
 
-import { h, dialog, toast } from '../dom.js';
+import { h, dialog, isSwapBlur, requestRender, toast } from '../dom.js';
 import { icon } from '../icons.js';
 import { header, labelChips, priorityBadge } from '../components.js';
 import {
@@ -13,6 +13,53 @@ import {
 } from '../firebase.js';
 import { inlineTicketAttachments } from '../ticket-attachment-view.js';
 import { goBack, navigate } from '../router.js';
+
+// ---------------------------------------------------------- editor draft row
+// V17 §3: the draft row's text lives in module state, not only in the DOM, so a
+// store emit / sync re-render keeps the typed text + caret and never commits on
+// the render-caused blur. Shape: { noteId, text, focusPending }. Reset whenever
+// the editor renders for a different note.
+let draftState = null;
+
+// V17 §3: which row Details areas are open in the current note. Kept across the
+// shell's re-renders so a store emit while editing a row's details does not
+// collapse the area and drop focus/caret (it still starts collapsed). Cleared
+// when the editor opens a different note.
+let editorNoteId = null;
+const openDetails = new Set();
+
+/** Fresh row record from the store (never a stale render closure). */
+function freshRow(rowId) {
+  return store.db.noteRows.find((row) => row.id === rowId) || null;
+}
+
+function focusDraftInput(input) {
+  if (!input || !input.isConnected) return false;
+  input.focus({ preventScroll: true });
+  try {
+    const end = input.value.length;
+    input.setSelectionRange(end, end);
+  } catch { /* ignore */ }
+  return true;
+}
+
+function openDraft(note) {
+  // "+ Add row": if an open draft has non-blank text, commit it first and then
+  // open a fresh blank one. Blur the focused draft explicitly so a real blur
+  // commit always runs before the new blank draft is created (and so the old
+  // input can never be re-focused/mistaken for the fresh draft after render).
+  const live = document.querySelector('[data-focus="note-draft"]');
+  if (live && live === document.activeElement) live.blur();
+  if (draftState && draftState.noteId === note.id) {
+    const pending = String(draftState.text || '').trim();
+    if (pending) {
+      draftState = null;
+      addNoteRow(note.id, pending, '');
+    }
+  }
+  draftState = { noteId: note.id, text: '', focusPending: true };
+  requestRender();
+}
 
 function detailsArea(rowData) {
   const linkedTicket = rowData.ticketId
@@ -30,24 +77,35 @@ function detailsArea(rowData) {
   });
   textarea.value = rowData.details || '';
   const commit = () => {
-    if (textarea.value !== (rowData.details || '')) updateNoteRow(rowData.id, { details: textarea.value });
+    // V17 §3: never commit on a render/swap blur; compare against fresh state.
+    if (isSwapBlur(textarea)) return;
+    const live = freshRow(rowData.id);
+    if (!live) return;
+    if (textarea.value !== (live.details || '')) updateNoteRow(live.id, { details: textarea.value });
   };
   textarea.addEventListener('blur', commit);
   const area = h('div', { class: 'note-details' }, textarea, attachments.node);
-  area.hidden = true; // details are always hidden until the Details affordance is clicked
+  // v17 §3: details start collapsed, but stay open across re-renders while the
+  // user is editing them (otherwise a store emit would collapse the area).
+  const wasOpen = openDetails.has(rowData.id);
+  area.hidden = !wasOpen;
+  if (wasOpen) attachments.load();
   const toggle = (btn) => {
     const showing = !area.hidden;
-    if (showing && textarea.value !== (rowData.details || '')) commit();
+    const live = freshRow(rowData.id);
+    if (showing && live && textarea.value !== (live.details || '')) commit();
     area.hidden = showing;
     if (!showing) {
+      openDetails.add(rowData.id);
       attachments.load();
       setTimeout(() => textarea.focus(), 30);
       btn.classList.add('active');
     } else {
+      openDetails.delete(rowData.id);
       btn.classList.remove('active');
     }
   };
-  return { area, toggle, attachmentCount: attachments.count };
+  return { area, toggle, attachmentCount: attachments.count, open: wasOpen };
 }
 
 function row(rowData) {
@@ -66,17 +124,21 @@ function row(rowData) {
     maxlength: '500',
   });
   const commit = () => {
-    if (text.value !== rowData.text) updateNoteRow(rowData.id, { text: text.value });
+    // V17 §3: skip render-caused blurs; write against the fresh row record.
+    if (isSwapBlur(text)) return;
+    const live = freshRow(rowData.id);
+    if (!live) return;
+    if (text.value !== live.text) updateNoteRow(live.id, { text: text.value });
   };
   text.addEventListener('blur', commit);
   text.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') { e.preventDefault(); text.blur(); }
   });
 
-  const { area, toggle, attachmentCount } = detailsArea(rowData);
+  const { area, toggle, attachmentCount, open: detailsOpen } = detailsArea(rowData);
   const hasDetails = Boolean((rowData.details || '').trim()) || attachmentCount > 0;
   const detailsBtn = h('button', {
-    class: `plan-edit details-toggle ${hasDetails ? 'has-details' : ''}`,
+    class: `plan-edit details-toggle ${hasDetails ? 'has-details' : ''} ${detailsOpen ? 'active' : ''}`.trim(),
     style: { color: hasDetails ? 'var(--primary-strong)' : 'var(--text-3)' },
     'aria-label': hasDetails ? 'Show task details' : 'Add task details',
     title: hasDetails ? 'Show details' : 'Add details',
@@ -153,38 +215,77 @@ function row(rowData) {
   );
 }
 
-/** A row that only exists in the editor until the user types something. */
-function createDraftRow(noteId, onDiscard) {
-  const text = h('input', {
+/** The single editor draft row, rendered from module state (V17 §3). */
+function draftRow(noteId) {
+  if (!draftState || draftState.noteId !== noteId) return null;
+  const input = h('input', {
     class: 'note-row-input',
     type: 'text',
+    value: draftState.text || '',
     placeholder: 'Write a task…',
+    'data-focus': 'note-draft',
+    'aria-label': 'New task row',
     maxlength: '500',
   });
-  const wrap = h('div', { class: 'note-row draft' }, h('span', { style: { width: '18px' } }), text);
-  let committed = false;
-  const commit = () => {
-    if (committed) return;
-    const value = text.value.trim();
-    if (!value) {
-      wrap.remove();
-      if (onDiscard) onDiscard();
+  const wrap = h('div', { class: 'note-row draft' }, h('span', { style: { width: '18px' } }), input);
+  // "+ Add row" asks for the fresh draft to be focused; do it after the shell
+  // swap has inserted this exact element (a microtask scheduled during the rAF
+  // render runs after replaceChildren, so the stale pre-render input can never
+  // be focused/captured by mistake).
+  if (draftState.focusPending) {
+    draftState.focusPending = false;
+    queueMicrotask(() => {
+      if (draftState && draftState.noteId === noteId) focusDraftInput(input);
+    });
+  }
+  let finished = false;
+  const endDraft = (commit) => {
+    if (finished) return;
+    if (commit) {
+      const value = input.value.trim();
+      if (!value) {
+        // Blank draft: nothing to add; drop it without touching the store.
+        finished = true;
+        draftState = null;
+        requestRender();
+        return;
+      }
+      // Commit once on a real blur / Enter (never on a render/swap blur), and
+      // only if the note still exists in the fresh store.
+      const note = store.db.notesById.get(Number(noteId));
+      finished = true;
+      draftState = null;
+      if (note) addNoteRow(note.id, value, '');
       return;
     }
-    committed = true;
-    addNoteRow(noteId, value, '');
+    // Escape: discard the draft.
+    finished = true;
+    draftState = null;
+    requestRender();
   };
-  text.addEventListener('blur', commit);
-  text.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') { e.preventDefault(); commit(); }
-    if (e.key === 'Escape') { wrap.remove(); if (onDiscard) onDiscard(); }
+  input.addEventListener('input', () => {
+    if (draftState && draftState.noteId === noteId) draftState.text = input.value;
   });
-  setTimeout(() => text.focus(), 30);
+  input.addEventListener('blur', () => {
+    if (isSwapBlur(input)) return;
+    endDraft(true);
+  });
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); endDraft(true); }
+    if (e.key === 'Escape') { e.preventDefault(); endDraft(false); }
+  });
   return wrap;
 }
 
 export function noteEditorScreen(rawId) {
-  const note = store.db.notesById.get(Number(rawId));
+  const noteId = Number(rawId);
+  // Reset per-note editor UI state when the editor opens a different note.
+  if (editorNoteId !== noteId) {
+    editorNoteId = noteId;
+    openDetails.clear();
+    if (draftState && draftState.noteId !== noteId) draftState = null;
+  }
+  const note = store.db.notesById.get(noteId);
   if (!note) {
     return {
       node: h('div', null,
@@ -206,7 +307,11 @@ export function noteEditorScreen(rawId) {
     'aria-label': 'Note title',
   });
   const commitTitle = () => {
-    if (titleInput.value.trim() && titleInput.value !== note.title) updateNote(note.id, { title: titleInput.value });
+    // V17 §3: a render/swap blur must not commit; compare with the fresh note.
+    if (isSwapBlur(titleInput)) return;
+    const live = store.db.notesById.get(note.id);
+    if (!live) return;
+    if (titleInput.value.trim() && titleInput.value !== live.title) updateNote(live.id, { title: titleInput.value });
   };
   titleInput.addEventListener('blur', commitTitle);
   titleInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); titleInput.blur(); } });
@@ -293,15 +398,16 @@ export function noteEditorScreen(rawId) {
         rows.length
           ? rows.map((rowData) => row(rowData))
           : h('div', { class: 'small muted', style: { padding: '8px 0' }, text: 'No rows yet — add the first task below.' })),
-      h('div', { class: 'checklist drafts' }),
+      h('div', { class: 'checklist drafts' }, draftRow(note.id)),
       h('button', {
-        class: 'btn btn-ghost btn-sm',
+        class: 'btn btn-ghost btn-sm add-note-row-btn',
         style: { marginTop: '10px' },
         text: '+ Add row',
-        onclick: (e) => {
-          const container = e.currentTarget.closest('.note-editor-card').querySelector('.checklist.drafts');
-          container.appendChild(createDraftRow(note.id));
-        },
+        // V17: keep the focused draft alive through mousedown so the blur-commit
+        // render cannot reflow the button between mousedown and mouseup (which
+        // swallowed the click). openDraft() commits the draft itself.
+        onmousedown: (e) => e.preventDefault(),
+        onclick: () => openDraft(note),
       }),
       project
         ? h('div', { class: 'small muted', style: { marginTop: '10px' }, text: 'Rows in a project note are tickets in the project’s default status. Checking a row marks its ticket done.' })

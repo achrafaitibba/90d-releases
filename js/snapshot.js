@@ -5,7 +5,7 @@
 // helpers on Android; field names and value conventions stay identical.
 
 import { SNAPSHOT_SCHEMA } from './config.js';
-import { clampHobbyWeight } from './logic.js';
+import { clampHobbyWeight, validCompletedPct } from './logic.js';
 import { attachmentsToWire, parseAttachments } from './attachments.js';
 import { hijriAdjustmentsToWire } from './hijri.js';
 
@@ -360,11 +360,16 @@ export function parseSnapshot(data) {
   db.logs = (data?.logs || []).map(parseLog).filter(Boolean);
   for (const r of data?.reviews || []) {
     if (!r || !r.date) continue;
+    const completed = Boolean(r.completed);
     db.reviews.set(r.date, {
       date: r.date,
       rating: num(r.rating, 0),
       summary: r.summary || '',
-      completed: Boolean(r.completed),
+      completed,
+      // v17 §2.2: frozen achievement percentage (0..100, one decimal). Only
+      // kept while the review is completed and the value is finite in range;
+      // absent/invalid (and every legacy v16 review) -> null.
+      completedPct: completed ? validCompletedPct(r.completedPct) : null,
       updatedAt: num(r.updatedAt, 0),
     });
   }
@@ -546,6 +551,9 @@ export function reviewToWire(r) {
     rating: r.rating,
     summary: r.summary,
     completed: r.completed,
+    // v17 §2.2: `completedPct` (0..100, one decimal) or null; only meaningful
+    // when `completed` is true (parse normalises it away otherwise).
+    completedPct: r.completedPct ?? null,
     updatedAt: r.updatedAt,
   };
 }

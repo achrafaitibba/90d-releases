@@ -1,15 +1,56 @@
 // Shared day review pieces used by the Calendar day panel and the Day screen.
 
-import { h, debounce, requestRender } from './dom.js';
-import { icon } from './icons.js';
+import { h, isSwapBlur } from './dom.js';
 import { fullDateLabel, minutesToLabel, todayKey } from './dates.js';
 import {
   RATING_LABELS, customTodosFor, dayLogLines, isTodoCanceled, reviewFor,
 } from './logic.js';
 import { checkButton, stars } from './components.js';
-import { hijriAdjustments, setCompleted, setDaySummary, setRating } from './store.js';
+import { hijriAdjustments, setCompleted, setDaySummary, setRating, store } from './store.js';
 import { navigate } from './router.js';
 import { hijriShortLabel } from './hijri.js';
+
+// V17 §3: the day-note autosave is keyed by the date. The pending timer always
+// reads the CURRENT live textarea for that date (never a detached one from a
+// previous render) and a new keystroke replaces the previous timer; when the
+// screen was left before the timer fires, the textarea that scheduled it is the
+// fallback so the typed note is still saved.
+const noteSaveTimers = new Map();
+
+function liveDayNote(key) {
+  return document.querySelector(`[data-focus="${CSS.escape(`day-note-${key}`)}"]`);
+}
+
+function flashSaved(key, fallbackEl) {
+  const flag = liveDayNote(key)?.parentElement?.querySelector('.saved-flag') || fallbackEl;
+  if (!flag) return;
+  flag.style.visibility = 'visible';
+  clearTimeout(flag.__hideTimer);
+  flag.__hideTimer = setTimeout(() => { flag.style.visibility = 'hidden'; }, 1800);
+}
+
+function commitDayNote(key, value, fallbackFlag) {
+  // Compare/write against fresh store state (never a stale render closure).
+  if (value !== (reviewFor(store.db, key).summary || '')) setDaySummary(key, value);
+  flashSaved(key, fallbackFlag);
+}
+
+function clearNoteTimer(key) {
+  if (noteSaveTimers.has(key)) {
+    clearTimeout(noteSaveTimers.get(key));
+    noteSaveTimers.delete(key);
+  }
+}
+
+function scheduleNoteSave(key, textarea, savedEl) {
+  clearNoteTimer(key);
+  const timer = setTimeout(() => {
+    noteSaveTimers.delete(key);
+    const live = liveDayNote(key);
+    commitDayNote(key, live ? live.value : textarea.value, savedEl);
+  }, 650);
+  noteSaveTimers.set(key, timer);
+}
 
 function noteEditor(db, key) {
   const review = reviewFor(db, key);
@@ -22,18 +63,26 @@ function noteEditor(db, key) {
     value: review.summary || '',
   });
   const saved = h('span', { class: 'saved-flag', style: { visibility: 'hidden' }, text: 'Saved ✓' });
-  const commit = (value) => {
-    if (value !== (reviewFor(db, key).summary || '')) setDaySummary(key, value);
-    saved.style.visibility = 'visible';
-    setTimeout(() => { saved.style.visibility = 'hidden'; }, 1800);
-  };
-  const debounced = debounce(commit, 650);
-  textarea.addEventListener('input', () => debounced(textarea.value));
-  textarea.addEventListener('blur', () => { debounced.flush(textarea.value); });
+  textarea.addEventListener('input', () => scheduleNoteSave(key, textarea, saved));
+  textarea.addEventListener('blur', () => {
+    // A render/swap blur must not commit (the input was replaced mid-typing).
+    if (isSwapBlur(textarea)) return;
+    clearNoteTimer(key);
+    const live = liveDayNote(key);
+    commitDayNote(key, live ? live.value : textarea.value, saved);
+  });
   return h('div', { class: 'stack', style: { gap: '7px' } },
     textarea,
     h('div', { class: 'note-actions' },
-      h('button', { class: 'btn btn-ghost btn-sm', text: 'Save note', onclick: () => commit(textarea.value) }),
+      h('button', {
+        class: 'btn btn-ghost btn-sm',
+        text: 'Save note',
+        onclick: () => {
+          clearNoteTimer(key);
+          const live = liveDayNote(key);
+          commitDayNote(key, live ? live.value : textarea.value, saved);
+        },
+      }),
       saved),
   );
 }
@@ -91,6 +140,9 @@ export function dayLogsCard(db, key) {
         todos.map((todo) => {
           const canceled = isTodoCanceled(todo);
           const cancelComment = String(todo.cancelComment || '').trim();
+          // v17 §4: custom-task comments are shown in the day summary for both
+          // active and canceled rows (after the cancel comment on canceled rows).
+          const comment = String(todo.comment || '').trim();
           const title = `${todo.timeMinutes != null ? `${minutesToLabel(todo.timeMinutes)} · ` : ''}${todo.title}`;
           return h('div', {
             class: `row log-todo-row ${canceled ? 'canceled' : ''}`,
@@ -104,6 +156,9 @@ export function dayLogsCard(db, key) {
               canceled ? h('span', { class: 'badge badge-danger canceled-badge', text: 'Canceled' }) : null),
             canceled && cancelComment
               ? h('div', { class: 'canceled-comment', text: `“${cancelComment}”` })
+              : null,
+            comment
+              ? h('div', { class: 'log-comment task-log-comment', text: `💬 ${comment}` })
               : null),
           canceled ? null : h('span', { class: 'badge badge-neutral', text: 'task' }));
         }))

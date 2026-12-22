@@ -1,13 +1,13 @@
 // Shared UI building blocks used by every screen.
 
-import { dialog, h, toast } from './dom.js';
+import { dialog, h, isSwapBlur, toast } from './dom.js';
 import { icon } from './icons.js';
 import {
   todayKey, minutesToLabel, greeting, challengeDayNumber, DAY_NAMES_SHORT,
 } from './dates.js';
 import {
-  TYPES, TYPE_LABELS, RATING_LABELS, amountText, cancellationFor, targetStatus, unitStep, commentFor,
-  computeSummary, doneSubtaskIds, globalDayStreak, hobbyStreaks, isDone, isHobbyCanceled,
+  TYPES, TYPE_LABELS, RATING_LABELS, amountText, cancellationFor, completionState, targetStatus, unitStep,
+  commentFor, computeSummary, doneSubtaskIds, globalDayStreak, hobbyStreaks, isDone, isHobbyCanceled,
   primaryLog, scheduleLine, scheduledOn, sessionLogs, subtasksOf, unitLabel,
 } from './logic.js';
 import {
@@ -95,7 +95,7 @@ export function header({ eyebrow, title, titleNode = null, sub, challenge, right
     h('div', { class: 'header-left' },
       h('div', { class: 'row', style: { gap: '10px', alignItems: 'flex-start' } },
         back ? h('button', { class: 'back-btn', 'aria-label': 'Back', onclick: back, html: '‹' }) : null,
-        h('div', null,
+        h('div', { class: 'header-titles' },
           eyebrow ? h('div', { class: 'header-eyebrow', text: eyebrow }) : null,
           h('h1', { class: `screen-title ${back ? 'sm' : ''}` }, titleContent),
           sub ? h('div', { class: 'header-sub', text: sub }) : null,
@@ -134,6 +134,54 @@ export function summaryCard(db) {
     h('div', { class: 'summary-progress' },
       h('div', { class: 'summary-progress-fill', style: { width: `${pct}%` } })),
   );
+}
+
+// --------------------------------------------------------------- achievements
+// V17 §2.3: shared by Today ("Today") and the Calendar selected day ("Selected
+// day"). The big value + bar show the persisted snapshot once "Day completed"
+// was checked; the small muted `live X%` next to it shows the current live
+// calculation even when both are equal. With no saved snapshot this is exactly
+// the V14 UI (big live pct, bar = live).
+export function achievementsCard(db, key, hint = '') {
+  const state = completionState(db, key);
+  const savedValueTitle = 'Saved when the day was marked completed';
+  const liveValueTitle = 'Live calculation from current data';
+  return h('section', {
+    class: 'card achievements-card',
+    'aria-label': 'Achievements',
+    'data-saved': state.isSaved ? 'true' : 'false',
+    'data-pct': String(state.pct),
+    'data-live-pct': String(state.live.pct),
+  },
+  h('div', { class: 'achievements-head' },
+    h('span', { class: 'card-title', text: 'Achievements' }),
+    hint ? h('span', { class: 'achievement-hint', text: hint }) : null),
+  h('div', { class: 'achievement-single' },
+    h('div', { class: 'achievement-line' },
+      h('span', { class: 'achievement-label', text: 'BY IMPORTANCE' }),
+      h('span', {
+        class: 'achievement-values',
+        title: state.isSaved
+          ? `Big value: saved when the day was marked completed. Small value: live calculation from current data.`
+          : undefined,
+      },
+      h('span', {
+        class: 'achievement-pct',
+        title: state.isSaved ? savedValueTitle : undefined,
+        text: state.label,
+      }),
+      state.isSaved
+        ? h('span', { class: 'achievement-live', title: liveValueTitle, text: `live ${state.liveLabel}` })
+        : null)),
+    h('div', {
+      class: 'achievement-bar',
+      role: 'progressbar',
+      'aria-label': 'Importance-weighted achievement',
+      'aria-valuemin': '0',
+      'aria-valuemax': '100',
+      'aria-valuenow': String(state.pct),
+      ...(state.isSaved ? { 'aria-valuetext': `${state.label} saved, live ${state.liveLabel}` } : {}),
+    }, h('div', { class: 'achievement-fill weighted', style: { width: `${state.pct}%` } }))));
 }
 
 // ------------------------------------------------------- v13 cancel dialogs
@@ -223,13 +271,19 @@ function commentField(db, hobby, key) {
     'aria-label': `${hobby.name} comment`,
   });
   const commit = () => {
+    // V17 §3: a render-caused blur must never commit the outgoing input; and
+    // compare against fresh store state (this closure's `db` may be stale).
+    if (isSwapBlur(input)) return;
     const value = input.value.trim();
-    if (value !== commentFor(db, hobby.id, key)) setHobbyComment(hobby.id, key, value);
+    if (value !== commentFor(store.db, hobby.id, key)) setHobbyComment(hobby.id, key, value);
   };
   input.addEventListener('blur', commit);
   input.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') { e.preventDefault(); input.blur(); }
-    if (e.key === 'Escape') { input.value = commentFor(db, hobby.id, key); input.blur(); }
+    if (e.key === 'Escape') {
+      input.value = commentFor(store.db, hobby.id, key);
+      input.blur();
+    }
   });
   return input;
 }

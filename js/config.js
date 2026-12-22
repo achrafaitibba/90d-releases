@@ -34,5 +34,8 @@ export const isFirebaseConfigured = Boolean(
 // prefixes + ticket numbers, and nullable/itemised targets
 // (docs/FEATURES_V15.md §10); v16 adds the day-before reminder fields on
 // hobbies/todos and per-subtask alarm times (docs/FEATURES_V16.md §6) — no new
-// collections or top-level scalars.
-export const SNAPSHOT_SCHEMA = 16;
+// collections or top-level scalars; v17 adds the optional
+// `reviews[].completedPct` (frozen daily achievement percentage, 0..100 with at
+// most one decimal, or null when uncompleted/absent) and nothing else
+// (docs/FEATURES_V17.md §0/§2).
+export const SNAPSHOT_SCHEMA = 17;

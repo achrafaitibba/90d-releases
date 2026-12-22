@@ -1,7 +1,7 @@
 // App shell: left rail (desktop) / bottom nav (mobile), theme, account and the
 // re-render loop that keeps focus and scroll position while state changes.
 
-import { h, toast } from './dom.js';
+import { h, toast, withDomSwap } from './dom.js';
 import { icon } from './icons.js';
 import { navigate } from './router.js';
 import { store } from './store.js';
@@ -210,14 +210,33 @@ function railFoot() {
   );
 }
 
+// V17 §3: capture the user's in-progress text + caret so a whole-shell swap
+// (store emit / sync render) never drops or mixes what they are typing.
+// Non-text controls (checkbox/radio/button/range/color/file/…) keep focus
+// only; their rendered state comes from the store.
+const NON_TEXT_INPUT_TYPES = new Set([
+  'checkbox', 'radio', 'button', 'submit', 'reset', 'file', 'range', 'color', 'hidden', 'image',
+]);
+
+function isTextLikeControl(el) {
+  if (el instanceof HTMLTextAreaElement) return true;
+  if (el instanceof HTMLInputElement) {
+    return !NON_TEXT_INPUT_TYPES.has(String(el.type || 'text').toLowerCase());
+  }
+  return false;
+}
+
 function captureFocus() {
   const el = document.activeElement;
   if (!el || !(el instanceof HTMLElement)) return null;
   const key = el.dataset?.focus;
   if (!key) return null;
-  const info = { key, start: null, end: null };
-  if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
-    try { info.start = el.selectionStart; info.end = el.selectionEnd; } catch { /* ignore */ }
+  const info = { key, start: null, end: null, value: null };
+  if (isTextLikeControl(el)) {
+    // Preserve the user's in-progress edit over the store value used to build
+    // the replacement input.
+    info.value = el.value;
+    try { info.start = el.selectionStart; info.end = el.selectionEnd; } catch { /* type has no caret */ }
   }
   return info;
 }
@@ -226,9 +245,15 @@ function restoreFocus(info, scope) {
   if (!info) return;
   const el = scope.querySelector(`[data-focus="${CSS.escape(info.key)}"]`);
   if (!el) return;
+  if (info.value != null && isTextLikeControl(el)) el.value = info.value;
   el.focus({ preventScroll: true });
-  if (info.start != null && (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement)) {
-    try { el.setSelectionRange(info.start, info.end); } catch { /* ignore */ }
+  if (info.start != null && isTextLikeControl(el)) {
+    try {
+      const max = el.value.length;
+      const start = Math.min(Math.max(0, info.start), max);
+      const end = Math.min(Math.max(start, info.end ?? start), max);
+      el.setSelectionRange(start, end);
+    } catch { /* ignore */ }
   }
 }
 
@@ -318,9 +343,14 @@ export function renderApp(route) {
     navToggleButton(),
   );
 
-  root.replaceChildren(shell);
-  window.scrollTo(0, scroll);
-  restoreFocus(focus, shell);
+  // V17 §3: mark the synchronous swap so blur-commit handlers can skip the
+  // render-caused blur of the outgoing focused input; restore the user's text
+  // and caret onto the new element afterwards.
+  withDomSwap(() => {
+    root.replaceChildren(shell);
+    window.scrollTo(0, scroll);
+    restoreFocus(focus, shell);
+  });
 }
 
 export function refreshSyncPill() {
