@@ -1142,8 +1142,9 @@ function parseTargetGoalDraft(value) {
 
 /**
  * `value` invariant for itemised targets (Android `Targets.itemsValue`):
- * `baseline + Σ items.amount`. Item amounts are always positive, so the value
- * can never drop below the baseline (which is >= 0 for real targets).
+ * `baseline + Σ items.amount`. V19 §4: item amounts are finite non-zero signed
+ * numbers, so negative entries subtract and the value may drop below the
+ * baseline (even below zero).
  */
 function targetItemsValue(baseline, items) {
   return (Number(baseline) || 0)
@@ -1174,7 +1175,7 @@ function normaliseTargetDraft(draft = {}) {
 
 /** Create a target; returns its id or -1 when the draft is invalid. */
 export function createTarget(draft = {}) {
-  // V13 fix: a new target starts with its current value equal to the starting
+  // V13 fix: a new target starts with its current value equal to the initial
   // value, so the progress bar starts at 0% (the goal is an absolute value such
   // as 80 kg, never 0) instead of the target being instantly "done" at 0%.
   const initialItems = draft.itemMode ? normaliseTargetItems(draft.items) : [];
@@ -1240,9 +1241,10 @@ export function setTargetValue(id, value) {
 }
 
 /**
- * v15 §7: append one itemised entry (name trimmed, <= 80 chars; amount finite
- * and > 0). Turns itemMode on, recomputes `value = baseline + Σ items.amount`
- * and bumps `updatedAt` for LWW. Returns the new item id, or -1 when the
+ * v15 §7 / V19 §4: append one itemised entry (name trimmed, <= 80 chars;
+ * amount a finite **non-zero** signed number — negative subtracts). Turns
+ * itemMode on, recomputes `value = baseline + Σ items.amount` and bumps
+ * `updatedAt` for LWW. Returns the new item id, or -1 when the
  * target/name/amount is invalid. Mirrors Android `AppRepository.addTargetItem`.
  */
 export function addTargetItem(targetId, { name, amount } = {}) {
@@ -1252,9 +1254,10 @@ export function addTargetItem(targetId, { name, amount } = {}) {
   const itemName = String(name ?? '').trim();
   const itemAmount = Number(amount);
   // Same validation as Android `AppRepository.addTargetItem`: non-blank name of
-  // at most 80 chars (rejected, not truncated) and a finite positive amount.
+  // at most 80 chars (rejected, not truncated) and a finite non-zero amount.
+  // V19 §4: zero stays invalid; negative amounts subtract.
   if (!itemName || itemName.length > TARGET_ITEM_NAME_MAX) return -1;
-  if (!Number.isFinite(itemAmount) || itemAmount <= 0) return -1;
+  if (!Number.isFinite(itemAmount) || itemAmount === 0) return -1;
   let itemId = -1;
   mutate((db) => {
     const live = db.targetsById.get(id);
@@ -1293,11 +1296,12 @@ export function removeTargetItem(targetId, itemId) {
 }
 
 /**
- * V15.2 §7: edit one itemised entry (name trimmed, <= 80 chars; amount finite
- * and > 0), keeping its id and `at` (so the (at, id) order is stable), turning
- * itemMode on, recomputing `value = baseline + Σ items.amount` and bumping
- * `updatedAt` for LWW. Returns false when the target/item is unknown or the
- * input is invalid. Mirrors Android `AppRepository.updateTargetItem`.
+ * V15.2 §7 / V19 §4: edit one itemised entry (name trimmed, <= 80 chars;
+ * amount a finite **non-zero** signed number — negative subtracts), keeping
+ * its id and `at` (so the (at, id) order is stable), turning itemMode on,
+ * recomputing `value = baseline + Σ items.amount` and bumping `updatedAt` for
+ * LWW. Returns false when the target/item is unknown or the input is invalid.
+ * Mirrors Android `AppRepository.updateTargetItem`.
  */
 export function updateTargetItem(targetId, itemId, { name, amount } = {}) {
   const id = Number(targetId);
@@ -1307,7 +1311,8 @@ export function updateTargetItem(targetId, itemId, { name, amount } = {}) {
   const itemName = String(name ?? '').trim();
   const itemAmount = Number(amount);
   if (!itemName || itemName.length > TARGET_ITEM_NAME_MAX) return false;
-  if (!Number.isFinite(itemAmount) || itemAmount <= 0) return false;
+  // V19 §4: zero stays invalid; negative amounts subtract.
+  if (!Number.isFinite(itemAmount) || itemAmount === 0) return false;
   mutate((db) => {
     const live = db.targetsById.get(id);
     if (!live) return;

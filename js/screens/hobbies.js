@@ -121,6 +121,11 @@ function libraryCard(db) {
 // Numeric goals (weight, savings, gold, charity, expenses) synced through the
 // hobbies domain. Progress maths lives in logic.js `targetProgress`.
 
+// V19 §4: an item amount may be any finite non-zero signed number; negative
+// amounts subtract from the balance and can take the value below zero (red).
+const TARGET_ITEM_AMOUNT_ERROR = 'Enter an amount (not zero). Use - to subtract.';
+const TARGET_ITEM_HELP = 'Use - to subtract (e.g. -25). The total is the initial value plus all items; values below zero show in red.';
+
 function targetIconNode(target) {
   const el = h('span', {
     class: 'emoji-tile target-tile',
@@ -155,12 +160,12 @@ function openTargetItemsDialog(targetId) {
     autocomplete: 'off',
     'aria-label': 'Item name',
   });
+  // V19 §4: no `min` — negative amounts are allowed (typing `-` subtracts).
   const amountInput = h('input', {
     type: 'number',
     class: 'form-input target-item-amount-input',
     step: 'any',
-    min: '0',
-    placeholder: '0',
+    placeholder: 'e.g. -25 or 25',
     'aria-label': 'Item amount',
   });
   const amountLabel = h('label', { class: 'target-item-amount-label', text: 'Amount' });
@@ -215,8 +220,8 @@ function openTargetItemsDialog(targetId) {
       return;
     }
     const value = Number(amount);
-    if (!Number.isFinite(value) || value <= 0) {
-      setError(`Enter a positive amount${target.unit ? ` in ${target.unit}` : ''}.`);
+    if (amount.trim() === '' || !Number.isFinite(value) || value === 0) {
+      setError(TARGET_ITEM_AMOUNT_ERROR);
       amountInput.focus();
       return;
     }
@@ -255,6 +260,7 @@ function openTargetItemsDialog(targetId) {
     if (!target) {
       listWrap.replaceChildren(h('div', { class: 'empty', text: 'This target is no longer in your data.' }));
       totalNode.textContent = '';
+      totalNode.classList.remove('target-negative');
       return;
     }
     const items = Array.isArray(target.items) ? target.items : [];
@@ -270,7 +276,10 @@ function openTargetItemsDialog(targetId) {
         'data-item-id': String(item.id),
       },
       h('span', { class: 'target-item-name', title: item.name, text: item.name }),
-      h('span', { class: 'target-item-amount', text: `${targetNumberText(item.amount)}${unit}` }),
+      h('span', {
+        class: `target-item-amount${Number(item.amount) < 0 ? ' negative' : ''}`,
+        text: `${targetNumberText(item.amount)}${unit}`,
+      }),
       h('button', {
         type: 'button',
         class: 'plan-edit target-item-edit',
@@ -290,6 +299,8 @@ function openTargetItemsDialog(targetId) {
       : h('div', { class: 'target-items-empty small muted', text: 'No items yet — add the first one below.' }));
     const count = items.length;
     totalNode.textContent = `${count} item${count === 1 ? '' : 's'} · Total: ${targetNumberText(target.value)}${unit}`;
+    // V19 §4: the running total (initial value + items) shows red below zero.
+    totalNode.classList.toggle('target-negative', Number(target.value) < 0);
   };
 
   submitButton.addEventListener('click', submit);
@@ -305,6 +316,7 @@ function openTargetItemsDialog(targetId) {
           amountLabel, amountInput)),
       h('div', { class: 'target-item-form-actions' }, submitButton, cancelEditButton),
       errorNode),
+    h('div', { class: 'target-items-help small muted', text: TARGET_ITEM_HELP }),
     totalNode);
 
   const overlay = dialog({
@@ -328,6 +340,8 @@ function targetRow(target) {
   const hasTarget = progress.hasTarget;
   const itemMode = Boolean(target.itemMode);
   const itemCount = (target.items || []).length;
+  // V19 §4: negative current values (including itemised totals) are shown red.
+  const negativeValue = Number(target.value) < 0;
   return h('div', {
     class: `target-row ${progress.done ? 'done' : ''} ${hasTarget ? '' : 'no-goal'} ${itemMode ? 'item-mode' : ''}`,
     'data-target-id': String(target.id),
@@ -339,7 +353,7 @@ function targetRow(target) {
       progress.done ? h('span', { class: 'badge badge-primary target-done-badge', text: '✓ done' }) : null,
       h('span', {
         class: 'target-direction small muted',
-        text: `${target.direction === 'DOWN' ? 'lower is better' : 'higher is better'} · start ${targetNumberText(target.baseline)}${target.unit ? ` ${target.unit}` : ''}`,
+        text: `${target.direction === 'DOWN' ? 'lower is better' : 'higher is better'} · initial ${targetNumberText(target.baseline)}${target.unit ? ` ${target.unit}` : ''}`,
       })),
     hasTarget
       ? h('div', {
@@ -352,7 +366,10 @@ function targetRow(target) {
       }, h('div', { class: 'target-fill', style: { width: `${progress.pct}%` } }))
       : null,
     h('div', { class: 'row between target-meta' },
-      h('span', { class: 'target-value', text: targetValueText(target) }),
+      h('span', {
+        class: `target-value${negativeValue ? ' target-negative' : ''}`,
+        text: targetValueText(target),
+      }),
       hasTarget
         ? h('span', { class: 'target-pct small muted', text: `${progress.pct}%` })
         : h('span', { class: 'small muted target-no-goal-label', text: 'no target' }))),
@@ -385,7 +402,7 @@ function targetRow(target) {
         type: 'button',
         class: 'plan-edit target-reset-btn',
         'aria-label': `Reset target ${target.name}`,
-        title: 'Reset to the starting value',
+        title: 'Reset to the initial value',
         onclick: () => confirmResetTarget(target),
         html: icon('refresh', 14).outerHTML,
       }),
@@ -420,7 +437,7 @@ function openTargetEditor({ target = null } = {}) {
     value: target?.target == null ? '' : String(target.target),
     placeholder: 'Optional — leave empty for no numeric goal',
   });
-  const baselineInput = h('input', { type: 'number', class: 'form-input target-baseline-input', step: 'any', value: target != null ? String(target.baseline) : '0', placeholder: 'Starting value' });
+  const baselineInput = h('input', { type: 'number', class: 'form-input target-baseline-input', step: 'any', value: target != null ? String(target.baseline) : '0', placeholder: 'e.g. 1000' });
   let itemMode = Boolean(target?.itemMode);
   const itemModeButton = h('button', {
     type: 'button',
@@ -436,7 +453,7 @@ function openTargetEditor({ target = null } = {}) {
   const itemModeRow = h('div', { class: 'form-row target-item-mode-row' },
     h('div', { class: 'grow' },
       h('div', { class: 'form-row-title', text: 'Track items (name + amount)' }),
-      h('div', { class: 'form-row-sub', text: 'Add entries to a running total (e.g. expenses) instead of typing the current value each time.' })),
+      h('div', { class: 'form-row-sub', text: 'Add entries to a running total (e.g. expenses) instead of typing the current value each time. Negative amounts subtract; results below zero show in red.' })),
     itemModeButton);
 
   const save = () => {
@@ -470,9 +487,10 @@ function openTargetEditor({ target = null } = {}) {
       h('div', { class: 'field' }, h('label', { text: 'Direction' }), directionSelect),
       h('div', { class: 'row', style: { gap: '10px' } },
         h('div', { class: 'field', style: { flex: '1 1 0' } }, h('label', { text: 'Goal (optional)' }), targetInput),
-        h('div', { class: 'field', style: { flex: '1 1 0' } }, h('label', { text: 'Starting value' }), baselineInput)),
+        h('div', { class: 'field', style: { flex: '1 1 0' } }, h('label', { text: 'Initial value' }), baselineInput)),
       itemModeRow,
-      h('div', { class: 'small muted', text: 'Leave the goal empty to track a value with no numeric target (no progress bar). A new target starts with its current value equal to the starting value, so the bar begins at 0% (the target is an absolute number such as 80 kg, not 0). The starting value is also what Reset returns to; use Update to change the current value as you progress.' })),
+      h('div', { class: 'small muted target-help', text: 'Initial value is the starting number (e.g. 1000 for a 1000 MAD budget). Leave the goal empty to track a value with no numeric target (no progress bar). A new target starts with its current value equal to the initial value, so the bar begins at 0% (the goal is an absolute number such as 80 kg, not 0). The initial value is also what Reset returns to; use Update to change the current value.' }),
+      h('div', { class: 'small muted target-help target-help-negative', text: 'With Track items on, negative amounts subtract from the balance (type -25 to subtract 25). Results below zero are allowed and show in red; the goal stays optional and positive.' })),
     actions: [
       { label: 'Cancel', kind: 'ghost' },
       { label: isEdit ? 'Save' : 'Add target', kind: 'primary', onClick: save },
@@ -482,6 +500,7 @@ function openTargetEditor({ target = null } = {}) {
 }
 
 function openTargetValueDialog(target) {
+  const negativeValue = Number(target.value) < 0;
   const valueInput = h('input', {
     type: 'number',
     class: 'form-input target-current-input',
@@ -492,8 +511,12 @@ function openTargetValueDialog(target) {
   dialog({
     title: `Update ${target.name}`,
     body: h('div', null,
-      h('div', { class: 'small muted', text: targetValueText(target) }),
-      h('div', { class: 'field', style: { marginTop: '10px' } }, h('label', { text: 'Current value' }), valueInput)),
+      h('div', {
+        class: `small muted target-current-line${negativeValue ? ' target-negative' : ''}`,
+        text: targetValueText(target),
+      }),
+      h('div', { class: 'field', style: { marginTop: '10px' } }, h('label', { text: 'Current value' }), valueInput),
+      h('div', { class: 'small muted target-current-help', text: 'Negative values are allowed and show in red.' })),
     actions: [
       { label: 'Cancel', kind: 'ghost' },
       {
@@ -516,7 +539,7 @@ function openTargetValueDialog(target) {
 function confirmResetTarget(target) {
   dialog({
     title: `Reset ${target.name}?`,
-    body: `The current value goes back to the starting value (${targetValueText({ ...target, value: target.baseline })}).`,
+    body: `The current value goes back to the initial value (${targetValueText({ ...target, value: target.baseline })}).`,
     actions: [
       { label: 'Cancel', kind: 'ghost' },
       {

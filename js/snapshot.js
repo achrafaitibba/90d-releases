@@ -113,13 +113,16 @@ export function normaliseTargetItems(raw) {
     const id = num(item.id, 0);
     const name = String(item.name ?? '').trim().slice(0, TARGET_ITEM_NAME_MAX);
     const amount = Number(item.amount);
-    // Wire parity with Android (sync/FirestoreSyncManager + AppDatabase):
-    // require a positive finite id/amount/name and drop everything else.
-    // A missing/non-finite/negative `at` is treated as 0 (legacy rows never
-    // wrote the field), never as a reason to lose a valid entry.
+    // V19 §4 wire parity with Android (FirestoreSyncManager.parseTargetItems +
+    // AppDatabase.jsonToTargetItems): a positive finite id/name and a finite
+    // **non-zero** signed amount are required; negative amounts subtract from
+    // the balance and are preserved in the wire, while zero/non-finite amounts
+    // and everything else are dropped. A missing/non-finite/negative `at` is
+    // treated as 0 (legacy rows never wrote the field), never as a reason to
+    // lose a valid entry.
     const atRaw = item.at == null || item.at === '' ? 0 : Number(item.at);
     const at = Number.isFinite(atRaw) && atRaw >= 0 ? atRaw : 0;
-    if (!(id > 0) || !name || !Number.isFinite(amount) || amount <= 0) continue;
+    if (!(id > 0) || !name || !Number.isFinite(amount) || amount === 0) continue;
     if (byId.has(id)) continue;
     byId.set(id, { id, name, amount, at });
   }
